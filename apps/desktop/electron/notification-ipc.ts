@@ -21,6 +21,21 @@ interface NativeNotifications {
   followLaunchLink: (url: string) => string | null
 }
 
+/**
+ * Blocking prompts arrive as Critical so a notification daemon can hold them
+ * open (`timeout-critical: 0` in swaync) and style them as `.critical`.
+ * Everything else stays Normal. A per-notification `urgency` always wins.
+ */
+const BLOCKING_KINDS = new Set(['approval', 'input'])
+
+function urgencyFor(payload: HermesNotification): 0 | 1 | 2 {
+  if (typeof payload?.urgency === 'number') {
+    return payload.urgency
+  }
+
+  return BLOCKING_KINDS.has(String(payload?.kind)) ? 2 : 1
+}
+
 const flashingWindows = new WeakSet<BrowserWindow>()
 
 export function requestAttention(window: BrowserWindow | null | undefined): void {
@@ -106,6 +121,8 @@ export function registerNativeNotifications({
     const actions = Array.isArray(payload?.actions) ? payload.actions : []
     const icon = typeof payload?.icon === 'string' && payload.icon.trim() ? payload.icon.trim() : undefined
 
+    const urgency = urgencyFor(payload)
+
     const options = {
       title: payload?.title || 'Hermes',
       body: payload?.body || '',
@@ -116,12 +133,18 @@ export function registerNativeNotifications({
 
     // Register the shared delivery promise synchronously before any async import so
     // concurrent peer renderers on the first Linux toast await the same outcome.
+    // The Linux bridge speaks numeric freedesktop urgency; Electron's own
+    // Notification takes the string form, only on the non-Linux path.
     const delivery = (async () => {
       const launch = isMsix ? launches.describe(options, payload?.focusSessionId) : undefined
 
       const notification = isLinux
-        ? (await getLinuxNotifications()).create(options)
-        : new Notification(launch ? { ...options, toastXml: launch.toastXml } : options)
+        ? (await getLinuxNotifications()).create({ ...options, urgency })
+        : new Notification({
+            ...options,
+            ...(launch ? { toastXml: launch.toastXml } : {}),
+            urgency: ['low', 'normal', 'critical'][urgency] as 'normal'
+          })
 
       notification.on('click', () => {
         const window = targetWindow()
