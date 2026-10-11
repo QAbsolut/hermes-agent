@@ -1687,6 +1687,9 @@ export function ChatBar({
                     syncDraftFromEditor={syncDraftFromEditor}
                     voiceActivityState={voiceActivityState}
                   />
+                  <VoiceActivity state={voiceActivityState} />
+                  <VoicePlaybackActivity sessionId={sessionId ?? null} />
+                  {queueEdit && editingQueuedPrompt && <QueuedEditBanner onExit={exitQueuedEdit} />}
                   {surfaceMode.portal ? (
                     <PortalComposerHost
                       announce={announceComposer}
@@ -1755,6 +1758,53 @@ export function ChatBar({
                       sessionId={sessionId}
                     />
                   )}
+||||||| parent of 143542de34 (feat(voice): local TTS/STT streaming and session-scoped playback box)
+                  <ComposerModelRow
+                    busy={busy}
+                    clearDraft={clearDraft}
+                    compactSheet={compactSheet}
+                    cwd={cwd}
+                    disabled={disabled}
+                    draftRef={draftRef}
+                    guidedChat={guidedChat}
+                    model={state.model}
+                    onChangeCwd={onChangeCwd}
+                    profile={profile}
+                    redesigned={redesigned && !hudMode}
+                    sessionId={sessionId}
+                  />
+                  {attachments.length > 0 && <AttachmentList attachments={attachments} onRemove={onRemoveAttachment} />}
+                  <div
+                    className={cn(
+                      'composer-input-row grid w-full',
+                      controlRowGridClass(singleColumn, redesigned || stacked)
+                    )}
+                  >
+                    <div className={leadingActionsClass(redesigned)} data-slot="composer-leading-actions">
+                      {contextMenu}
+                      <ComposerCompactKeyboardControlsButton
+                        active={compactSheet.enabled}
+                        disabled={controlsDisabled(disabled, backendTransition)}
+                        onOpen={compactSheet.openSheet}
+                        profile={profile}
+                      />
+                      <ContribSlot area={COMPOSER_AREAS.leading} />
+                    </div>
+                    <div className="min-w-0 [grid-area:input]">{input}</div>
+                    {/* `justify-end` packs contributed actions and the send cluster
+                      together on the right. The cluster must not carry its own
+                      `ml-auto`: in the stacked layout the auto margin absorbs the
+                      row's free space and pins a contributed action to the row
+                      start, detached from the cluster (#116332). */}
+                    <div
+                      className="flex min-w-0 items-center justify-end gap-(--composer-control-gap) [grid-area:controls]"
+                      data-slot="composer-trailing-actions"
+                    >
+                      <ContribSlot area={COMPOSER_AREAS.actions} />
+                      {controls}
+                    </div>
+                  </div>
+                  <ContribSlot area={COMPOSER_AREAS.bottom} />
                 </div>
               </div>
               {/* The card is done: the voice glow is its SIBLING, so it is never clipped
