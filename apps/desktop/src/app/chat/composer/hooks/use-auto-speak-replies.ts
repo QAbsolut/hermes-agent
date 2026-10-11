@@ -233,6 +233,7 @@ export function useAutoSpeakReplies({
             return view === viewRef.current
           },
           profile,
+          sessionId,
           source: 'read-aloud',
           ...(segmentKey ? { turnKey: segmentKey } : {})
         }).then(

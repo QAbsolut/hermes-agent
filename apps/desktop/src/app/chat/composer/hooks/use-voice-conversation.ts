@@ -59,6 +59,8 @@ interface VoiceConversationOptions {
   /** How many spoken-aside rows the chat holds (`ChatMessage.voiceAside`): an aside's follow-up adds one. */
   asideRows?: () => number
   busy: boolean
+  /** The session that owns this conversation; scopes the playback box to it. */
+  sessionId?: string | null
   enabled: boolean
   onFatalError?: () => void
   /** Interrupt the in-flight agent turn (the same seam as the Stop button).
@@ -272,6 +274,7 @@ export function useVoiceConversation({
   activeToolLabel,
   asideRows,
   busy,
+  sessionId,
   enabled,
   onFatalError,
   onInterrupt,
@@ -1523,6 +1526,7 @@ export function useVoiceConversation({
         const playback = playSpeechText(sentence, {
           ...ownerRef.current,
           ...nextPart(),
+          sessionId,
           source: 'voice-conversation',
           syncOnly: true
         })
@@ -1596,7 +1600,7 @@ export function useVoiceConversation({
 
       poll()
     },
-    [ensureBargeMonitor, pendingResponse, settleAfterSpeech, timing, voiceCopy.playbackFailed]
+    [ensureBargeMonitor, pendingResponse, sessionId, settleAfterSpeech, timing, voiceCopy.playbackFailed]
   )
 
   /**
@@ -1636,6 +1640,7 @@ export function useVoiceConversation({
         const session = await startSpeechStream({
           ...ownerRef.current,
           onFirstAudio: () => timing.mark('first_audio_play'),
+          sessionId,
           source: 'voice-conversation'
         })
 
@@ -1706,7 +1711,7 @@ export function useVoiceConversation({
         settleAfterSpeech(bargedRef.current)
       })()
     },
-    [ackGate, awaitFallbackSpeech, ensureBargeMonitor, feedSpeechSession, settleAfterSpeech, timing]
+    [ackGate, awaitFallbackSpeech, ensureBargeMonitor, feedSpeechSession, sessionId, settleAfterSpeech, timing]
   )
 
   const start = useCallback(async (pinned: false | null | OwnerScope = null) => {

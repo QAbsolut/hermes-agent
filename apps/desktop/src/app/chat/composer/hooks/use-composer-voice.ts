@@ -473,6 +473,7 @@ export function useComposerVoice({
     activeToolLabel,
     asideRows: () => $messages.get().filter(message => message.voiceAside === true).length,
     busy,
+    sessionId,
     consumePendingResponse,
     enabled: voiceConversationActive && !liveEngineActive,
     onFatalError: () => setVoiceConversationActive(false),

@@ -242,12 +242,14 @@ function LiveTranscript({ text, title }: { text: string; title: string }) {
   )
 }
 
-export function VoicePlaybackActivity() {
+export function VoicePlaybackActivity({ sessionId }: { sessionId: string | null }) {
   const { t } = useI18n()
   const playback = useStore($voicePlayback)
   const stopTap = useTouchTapClick(true)
 
-  if (playback.status === 'idle') {
+  // Scope the box to the session that started playback — a session-less global
+  // store lights up every open session's composer.
+  if (playback.status === 'idle' || playback.sessionId !== sessionId) {
     return null
   }
 
