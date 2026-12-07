@@ -1022,11 +1022,22 @@ def _routed_reasoning_config(task_cfg: Optional[dict[str, Any]]) -> Optional[dic
 
 def _fork_init_kwargs(agent: Any, rt: dict[str, Any], routed: bool, max_iterations: int,
                       task_cfg: Optional[dict[str, Any]] = None) -> dict[str, Any]:
-    """AIAgent constructor kwargs for the review fork. skip_memory=True: an external memory plugin
-    scoped to the parent's session_id would leak the harness prompt into the user's real memory
-    namespace; built-in MEMORY.md/USER.md state is re-bound by the caller. Toolsets match the
-    parent so ``tools[]`` is byte-identical (Anthropic's cache key includes it); the runtime
-    whitelist restricts dispatch."""
+    """AIAgent constructor kwargs for the review fork.
+
+    The review fork's memory is the EXTERNAL provider (Mnemosyne) by design — deliberately not
+    Hermes's built-in MEMORY.md/USER.md. Upstream constructs this fork with ``skip_memory=True``,
+    which suppresses the built-in stores but also never initialises the provider, so the
+    provider tools injected via ``auxiliary.background_review.extra_tools`` do not exist.
+
+    ``skip_memory=False`` initialises the provider; ``memory_agent_context="subagent"`` keeps the
+    built-in stores out of the prompt, so the fork gets exactly one memory system. That
+    combination is what ``agent/agent_init.py`` documents for a fork holding the provider without
+    the built-in stores, and it is the same pattern ``agent/curator.py`` and
+    ``agent/subagents/spawn.py`` use. It also matters for scoping: a provider bound to the parent's
+    session id would write review-harness content into the user's own memory namespace.
+    Toolsets match the parent so ``tools[]`` is byte-identical (Anthropic's cache key includes it);
+    the runtime whitelist restricts dispatch.
+    """
     kwargs: dict[str, Any] = {
         "model": rt.get("model") or agent.model, "max_iterations": max_iterations, "quiet_mode": True,
         "platform": agent.platform, "provider": rt.get("provider") or agent.provider,
@@ -1034,7 +1045,10 @@ def _fork_init_kwargs(agent: Any, rt: dict[str, Any], routed: bool, max_iteratio
         "api_key": rt.get("api_key") or None, "credential_pool": rt.get("credential_pool"),
         "request_overrides": rt.get("request_overrides") or {}, "parent_session_id": agent.session_id,
         "enabled_toolsets": getattr(agent, "enabled_toolsets", None),
-        "disabled_toolsets": getattr(agent, "disabled_toolsets", None), "skip_memory": True,
+        "disabled_toolsets": getattr(agent, "disabled_toolsets", None), "skip_memory": False,
+        # Scope the provider as a subagent context so it never writes into the parent's memory
+        # namespace — the exact hazard upstream's skip_memory=True guard exists to prevent.
+        "memory_agent_context": "subagent",
     }
     if isinstance(rt.get("max_tokens"), int):
         kwargs["max_tokens"] = rt["max_tokens"]
