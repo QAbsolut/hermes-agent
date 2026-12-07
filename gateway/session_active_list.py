@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 
 from persistence.core.errors import AuthorityRefusal
+from persistence.sqlite.conversation._store.sessions import session_unread
 
 
 def _status(live, handle, pending) -> str:
@@ -57,9 +58,26 @@ async def active_list(connection, ref, params):
             continue  # retired or restored anew during the read, as ``live_entries`` drops one
         row = entry.row
         sid, started = entry.session_id, float(row.get('started_at') or 0)
+        # Additive dashboard fields (Overwatch's session-status dot), matching the legacy sidecar
+        # item's shape: `unread` off the same row this loop already fetched, workspace identity the
+        # way projects.tree carries it, and live delegations from the registry.
+        try:
+            # `tools/async_delegation` was deleted upstream (moved into the agent package); the
+            # registry now lives at agent/subagents/background.py. Importing the dead path raised
+            # ModuleNotFoundError on EVERY row, and the except below turned that into
+            # has_active_delegations=True for every session — a permanent bug wearing the costume
+            # of the correct "don't claim idle" fallback.
+            from agent.subagents.background import has_live_for_session
+            delegations = has_live_for_session(session_key=sid, origin_ui_session_id=sid)
+        except Exception:
+            delegations = True  # a transient registry failure must not read as idle background work
         rows.append({'current': sid == current, 'id': sid, 'session_key': sid,
                      'last_active': float(row.get('ended_at') or started), 'started_at': started,
                      'message_count': int(row.get('message_count') or 0),
                      'model': str(row.get('model') or ''), 'preview': '', 'title': row.get('title') or '',
-                     'source': row.get('source'), 'status': status})
+                     'source': row.get('source'), 'status': status,
+                     'has_active_delegations': delegations,
+                     'unread': bool(session_unread(row)),
+                     'cwd': row.get('cwd'), 'git_branch': row.get('git_branch'),
+                     'git_repo_root': row.get('git_repo_root')})
     return {'sessions': rows}
