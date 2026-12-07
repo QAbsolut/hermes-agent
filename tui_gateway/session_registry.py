@@ -755,13 +755,49 @@ def _session_live_item(sid: str, session: dict, current_sid: str = "") -> dict:
     elif inflight:
         preview = " ".join(str(inflight.get("assistant") or inflight.get("user") or preview).split())[:160]
     now = time.time()
+    # Additive fields for Overwatch's session-status dot to approximate the
+    # desktop sidebar's richer state vocabulary (needs-input/working/stalled/
+    # background/unread/draft/idle) from a 5s poll instead of a live stream:
+    # `status`+`last_active` alone can't tell stalled from working, or surface
+    # unread/background at all. `unread` mirrors the store's watermark-vs-activity
+    # rule; `has_active_delegations` reuses the same live in-memory check the
+    # session already answers for its own async-delegation UI, no DB hit.
+    unread = False
+    stored_cwd = None
+    stored_branch = None
+    stored_repo_root = None
+    try:
+        with _session_db(session) as db:
+            if db is not None:
+                stored = db.sessions.get(key)
+                if stored is not None:
+                    last_read = getattr(stored, "last_read_at", None)
+                    if last_read is not None:
+                        last_active = (getattr(stored, "last_active", None)
+                                       or getattr(stored, "started_at", None))
+                        unread = float(last_active or 0) > float(last_read)
+                    # Workspace identity for dashboards (Overwatch): the same
+                    # fields projects.tree carries, resolved server-side at
+                    # cwd-set. Read off the record this block already fetched for
+                    # `unread` — no extra query.
+                    stored_cwd = getattr(stored, "cwd", None)
+                    stored_branch = getattr(stored, "git_branch", None)
+                    stored_repo_root = getattr(stored, "git_repo_root", None)
+    except Exception:
+        logger.debug("session dashboard fields unreadable for %s", key, exc_info=True)
     return {
-        "current": sid == current_sid, "id": sid,
+        "current": sid == current_sid,
+        "has_active_delegations": _session_has_active_delegations(sid, session),
+        "id": sid,
         "last_active": float(session.get("last_active") or session.get("created_at") or now),
         "message_count": len(history),
         "model": str(getattr(agent, "model", "") or _resolve_model()), "preview": preview,
         "session_key": key, "started_at": float(session.get("created_at") or now), "status": status,
         "title": _session_live_title(session, key),
+        "unread": unread,
+        "cwd": stored_cwd,
+        "git_branch": stored_branch,
+        "git_repo_root": stored_repo_root,
         # A failed turn's in-flight snapshot is kept for replay after it ended: only a running turn has a clock.
         "turn_started_at": _turn_started_at(session) if session.get("running") else None,  # ty: ignore[unresolved-reference]
     }

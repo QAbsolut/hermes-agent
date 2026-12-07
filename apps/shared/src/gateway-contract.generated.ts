@@ -3971,6 +3971,11 @@ export interface SessionActiveItem {
   status: LiveSessionStatus
   title: string
   turn_started_at?: number | null
+  cwd?: string | null
+  git_branch?: string | null
+  git_repo_root?: string | null
+  has_active_delegations?: boolean | null
+  unread?: boolean | null
 }
 export type LiveSessionStatus = 'idle' | 'starting' | 'waiting' | 'working' | 'streaming' | 'resuming'
 /** ``session_id`` is the STORED id. */

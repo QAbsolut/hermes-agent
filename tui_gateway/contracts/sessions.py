@@ -287,6 +287,11 @@ class SessionActiveItem(Result):
     status: LiveSessionStatus
     title: str
     turn_started_at: float | None = None
+    cwd: str | None = None
+    git_branch: str | None = None
+    git_repo_root: str | None = None
+    has_active_delegations: bool | None = None
+    unread: bool | None = None
 
 
 class SessionActiveListResult(Result):
