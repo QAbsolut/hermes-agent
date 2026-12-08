@@ -1316,9 +1316,34 @@ def _stop_in_process_servers_fast():
     socketserver.BaseServer.serve_forever.__defaults__ = (0.05,)
 
 
+def _require_complete_test_environment():
+    """Abort loudly when the interpreter is missing core deps.
+
+    The checkout carries a stale development .venv (no pip, and missing core dependencies
+    such as aiohttp). Running pytest from it produced 251 *collection* errors that read
+    exactly like real test failures and cost an afternoon chasing a bug that did not exist.
+    One clear abort beats a wall of ImportErrors: the message names the canonical runner so
+    the mistake cannot be repeated silently.
+    """
+    import importlib.util
+
+    missing = [m for m in ("aiohttp",) if importlib.util.find_spec(m) is None]
+    if not missing:
+        return
+    raise pytest.UsageError(
+        "Incomplete test environment: "
+        + ", ".join(missing)
+        + f" not importable from {sys.executable}.\n"
+        "This usually means pytest was started from the checkout's stale .venv.\n"
+        "Use the canonical runner instead:\n\n"
+        "    scripts/run_tests.sh [pytest flags]      # or: just test\n"
+    )
+
+
 @pytest.hookimpl(trylast=True)  # after _pytest.tmpdir has built config._tmp_path_factory
 def pytest_configure(config):
     """Register markers used by hermetic conftest."""
+    _require_complete_test_environment()
     _relocate_basetemp_outside_operator_home(config)
     _stop_in_process_servers_fast()
     config.addinivalue_line(
