@@ -12,7 +12,17 @@ from __future__ import annotations
 import asyncio
 
 from persistence.core.errors import AuthorityRefusal
-from persistence.sqlite.conversation._store.sessions import session_unread
+
+
+def _record_unread(rec) -> bool:
+    """The store's unread watermark rule, read off a contract ``SessionRecord``: unread when
+    activity postdates ``last_read_at`` (NULL = never tracked = read). The live listing's row
+    carries no watermark, so the record is fetched per session through the contract ``get``."""
+    last_read = getattr(rec, 'last_read_at', None)
+    if last_read is None:
+        return False
+    last_active = getattr(rec, 'last_active', None) or getattr(rec, 'started_at', None)
+    return float(last_active or 0) > float(last_read)
 
 
 def _status(live, handle, pending) -> str:
@@ -40,6 +50,7 @@ async def active_list(connection, ref, params):
     if 'session:read' not in connection.actor.capabilities:
         raise AuthorityRefusal('permission_denied')
     from gateway.session_live_listing import live_entries
+    from gateway.session_persistence import authority_persistence
     from persistence.conversation.sessions import INTERNAL_LISTING_SOURCES
     authority = connection.authority
     current = str(params.get('current_session_id') or '')
@@ -52,8 +63,12 @@ async def active_list(connection, ref, params):
     statuses = await asyncio.to_thread(_statuses, entries)
     if authority.retiring or authority.retired:
         return {'sessions': []}  # parked or unserved during the read, as ``live_entries`` answers
+    # The live listing's row carries no read watermark or workspace identity; the contract's
+    # ``sessions.get`` does, one small read per live session, off the loop like every other store read.
+    store = authority_persistence(authority)
+    records = await asyncio.to_thread(lambda: [store.sessions.get(entry.session_id) for entry in entries])
     rows = []
-    for entry, status in zip(entries, statuses):
+    for entry, status, rec in zip(entries, statuses, records):
         if authority.sessions.get(entry.session_id) is not entry.live:
             continue  # retired or restored anew during the read, as ``live_entries`` drops one
         row = entry.row
@@ -69,7 +84,7 @@ async def active_list(connection, ref, params):
             # of the correct "don't claim idle" fallback.
             from agent.subagents.background import has_live_for_session
             delegations = has_live_for_session(session_key=sid, origin_ui_session_id=sid)
-        except Exception:
+        except Exception:  # health: allow BLE001 -- a transient registry failure must read as busy background work, never as idle
             delegations = True  # a transient registry failure must not read as idle background work
         rows.append({'current': sid == current, 'id': sid, 'session_key': sid,
                      'last_active': float(row.get('ended_at') or started), 'started_at': started,
@@ -77,7 +92,7 @@ async def active_list(connection, ref, params):
                      'model': str(row.get('model') or ''), 'preview': '', 'title': row.get('title') or '',
                      'source': row.get('source'), 'status': status,
                      'has_active_delegations': delegations,
-                     'unread': bool(session_unread(row)),
-                     'cwd': row.get('cwd'), 'git_branch': row.get('git_branch'),
-                     'git_repo_root': row.get('git_repo_root')})
+                     'unread': bool(_record_unread(rec)),
+                     'cwd': getattr(rec, 'cwd', None), 'git_branch': getattr(rec, 'git_branch', None),
+                     'git_repo_root': getattr(rec, 'git_repo_root', None)})
     return {'sessions': rows}

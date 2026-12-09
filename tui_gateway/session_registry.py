@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import logging
 import re
 
 from .method_ctx import bind_module
+
+logger = logging.getLogger(__name__)
 
 def _wait_agent(session: dict, rid: str, timeout: float = 30.0) -> dict | None:
     ready = session.get("agent_ready")
@@ -714,7 +717,7 @@ def _session_live_item(sid: str, session: dict, current_sid: str = "") -> dict:
                     stored_branch = stored.get("git_branch")
                     stored_repo_root = stored.get("git_repo_root")
     except Exception:
-        pass
+        logger.debug("session dashboard fields unreadable for %s", key, exc_info=True)
     return {
         "current": sid == current_sid,
         "has_active_delegations": _session_has_active_delegations(sid, session),
