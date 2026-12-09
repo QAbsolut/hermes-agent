@@ -474,7 +474,6 @@ def _text_to_speech_single(
         # A command provider with local_playback: true (e.g. a local Kokoro/piper
         # script) already played this audio out loud while synthesizing it.
         # Surface that so callers don't play the returned file a second time.
-        from utils import is_truthy_value
         already_played_locally = bool(
             command_provider_config is not None
             and is_truthy_value(command_provider_config.get("local_playback"))

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 import re
 
 from .method_ctx import bind_module
 from .resume import read_with_retry as _resume_read_with_retry, resume_with_prefix as _resume_with_prefix
+
+logger = logging.getLogger(__name__)
 
 def _wait_agent(session: dict, rid: str, timeout: float = 30.0) -> dict | None:
     ready = session.get("agent_ready")
