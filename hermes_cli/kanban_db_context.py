@@ -130,15 +130,31 @@ def _ctx_attachments(lines: list[str], attachments: list[Attachment]) -> None:
     lines.append("")
 
 
-def _ctx_prior_attempts(lines: list[str], conn: sqlite3.Connection, task_id: str, now: int, capped: bool) -> None:
+def _ctx_prior_attempts(
+    lines: list[str], conn: sqlite3.Connection, task_id: str, now: int, capped: bool, *,
+    blind: bool = False,
+) -> None:
     """Closed runs on this task (the active run is this worker), newest
-    ``_CTX_MAX_PRIOR_ATTEMPTS`` in full, older ones as a one-line marker."""
+    ``_CTX_MAX_PRIOR_ATTEMPTS`` in full, older ones as a one-line marker.
+
+    ``blind`` is set for a reviewer run: the implementer's own summary is the
+    author's account of their work, and a reviewer who reads it before the
+    artifact inherits the author's framing — the exact bias review exists to
+    remove. Outcome, error and metadata (files, tests) are still shown, because
+    those are facts about the work rather than the author's justification of it.
+    """
     all_prior = [r for r in _kb.list_runs(conn, task_id) if r.ended_at is not None]
     shown, omitted_note = _ctx_tail(all_prior, _CTX_MAX_PRIOR_ATTEMPTS, "attempt")
     if not shown:
         return
     first_shown_idx = len(all_prior) - len(shown) + 1
     lines.append("## Prior attempts on this task")
+    if blind:
+        lines.append(
+            "You are reviewing this work rather than doing it. Each attempt's own "
+            "account of what it did is withheld so it cannot frame your reading — "
+            "judge the artifact, the error and the metadata. Read the diff."
+        )
     if omitted_note:
         lines.append(omitted_note)
     for offset, run in enumerate(shown):
@@ -147,7 +163,7 @@ def _ctx_prior_attempts(lines: list[str], conn: sqlite3.Connection, task_id: str
         lines.append(
             f"### Attempt {first_shown_idx + offset} — {outcome} ({profile}, {_ctx_stamp(run.started_at, now)})"
         )
-        if run.summary and run.summary.strip():
+        if run.summary and run.summary.strip() and not blind:
             lines.append(_ctx_cap(run.summary, task_id, capped))
         if run.error and run.error.strip():
             lines.append(f"_error_: {_ctx_cap(run.error, task_id, capped)}")
@@ -247,12 +263,13 @@ def render_worker_context(conn: sqlite3.Connection, task: Task, *, compact: bool
     from tools.results import DEFAULT_RESULT_SIZE_CHARS
     # One clock reading so every relative age in this rendering agrees.
     now = int(time.time())
+    blind = _kb._retry_status_for_run(conn, task.id) == "review"
 
     def render(capped: bool) -> str:
         lines: list[str] = []
         _ctx_header(lines, task, capped)
         _ctx_attachments(lines, _kb.list_attachments(conn, task.id))
-        _ctx_prior_attempts(lines, conn, task.id, now, capped)
+        _ctx_prior_attempts(lines, conn, task.id, now, capped, blind=blind)
         _ctx_parent_results(lines, conn, task.id, now, capped)
         _ctx_role_history(lines, conn, task, now)
         _ctx_comments(lines, _kb.list_comments(conn, task.id), task.id, now, capped)
