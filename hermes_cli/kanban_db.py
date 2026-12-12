@@ -3848,7 +3848,9 @@ def build_worker_context(conn: sqlite3.Connection, task_id: str) -> str:
     lines: list[str] = []
     _ctx_header(lines, task)
     _ctx_attachments(lines, list_attachments(conn, task_id))
-    _ctx_prior_attempts(lines, conn, task_id, now)
+    _ctx_prior_attempts(
+        lines, conn, task_id, now, blind=_retry_status_for_run(conn, task_id) == "review"
+    )
     _ctx_parent_results(lines, conn, task_id, now)
     _ctx_role_history(lines, conn, task, now)
     _ctx_comments(lines, list_comments(conn, task_id), now)

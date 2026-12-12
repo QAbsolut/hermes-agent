@@ -127,15 +127,30 @@ def _ctx_attachments(lines: list[str], attachments: list[Attachment]) -> None:
     lines.append("")
 
 
-def _ctx_prior_attempts(lines: list[str], conn: sqlite3.Connection, task_id: str, now: int) -> None:
+def _ctx_prior_attempts(
+    lines: list[str], conn: sqlite3.Connection, task_id: str, now: int, *, blind: bool = False
+) -> None:
     """Closed runs on this task (the active run is this worker), newest
-    ``_CTX_MAX_PRIOR_ATTEMPTS`` in full, older ones as a one-line marker."""
+    ``_CTX_MAX_PRIOR_ATTEMPTS`` in full, older ones as a one-line marker.
+
+    ``blind`` is set for a reviewer run: the implementer's own summary is the
+    author's account of their work, and a reviewer who reads it before the
+    artifact inherits the author's framing — the exact bias review exists to
+    remove. Outcome, error and metadata (files, tests) are still shown, because
+    those are facts about the work rather than the author's justification of it.
+    """
     all_prior = [r for r in _kb.list_runs(conn, task_id) if r.ended_at is not None]
     shown, omitted_note = _ctx_tail(all_prior, _CTX_MAX_PRIOR_ATTEMPTS, "attempt")
     if not shown:
         return
     first_shown_idx = len(all_prior) - len(shown) + 1
     lines.append("## Prior attempts on this task")
+    if blind:
+        lines.append(
+            "You are reviewing this work rather than doing it. Each attempt's own "
+            "account of what it did is withheld so it cannot frame your reading — "
+            "judge the artifact, the error and the metadata. Read the diff."
+        )
     if omitted_note:
         lines.append(omitted_note)
     for offset, run in enumerate(shown):
@@ -144,7 +159,7 @@ def _ctx_prior_attempts(lines: list[str], conn: sqlite3.Connection, task_id: str
         lines.append(
             f"### Attempt {first_shown_idx + offset} — {outcome} ({profile}, {_ctx_stamp(run.started_at, now)})"
         )
-        if run.summary and run.summary.strip():
+        if run.summary and run.summary.strip() and not blind:
             lines.append(_ctx_cap(run.summary))
         if run.error and run.error.strip():
             lines.append(f"_error_: {_ctx_cap(run.error)}")
