@@ -42,6 +42,18 @@ def _synthesize(adapter, text: str, output_path: str) -> tuple[list[str], Option
     return paths, None if paths else "the speech engine wrote no audio file"
 
 
+async def _spoken_summary(text: str) -> str:
+    """Long replies are spoken as a checked summary; any failure keeps the full text."""
+    try:
+        from speech.synthesis.spoken_summary import GATE_CHARS, summarize_for_speech
+        if len(text) <= GATE_CHARS:
+            return text
+        return await asyncio.wait_for(asyncio.to_thread(summarize_for_speech, text), timeout=3.0)
+    except Exception as exc:  # a summary must never cost the voice reply
+        logger.info("spoken summary skipped: %s", exc)
+        return text
+
+
 async def _attempt(adapter, text_content: str, output_path_for) -> tuple[list[str], Optional[str], Optional[str]]:
     """``(paths, requested_path, error)``: audio, or why there is none; ``([], None, None)`` when the
     reply has nothing speakable (neither a failure nor a recovery)."""
@@ -55,6 +67,7 @@ async def _attempt(adapter, text_content: str, output_path_for) -> tuple[list[st
         if not speech_text:
             logger.debug("[%s] Auto-TTS skipped: nothing speakable after markdown cleanup", adapter.name)
             return [], None, None
+        speech_text = await _spoken_summary(speech_text)
         requested_path = output_path_for(adapter.platform)
         # The finished turn cleared the session's platform, which the tool needs to insist on Opus.
         with scoped_session_platform(adapter.platform.value):
