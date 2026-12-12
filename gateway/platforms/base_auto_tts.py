@@ -34,6 +34,18 @@ def _synthesize(text: str, output_path: str) -> list[str]:
     return [str(path) for path in raw_tts_paths if path and Path(path).exists()]
 
 
+async def _spoken_summary(text: str) -> str:
+    """Long replies are spoken as a checked summary; any failure keeps the full text."""
+    try:
+        from speech.synthesis.spoken_summary import GATE_CHARS, summarize_for_speech
+        if len(text) <= GATE_CHARS:
+            return text
+        return await asyncio.wait_for(asyncio.to_thread(summarize_for_speech, text), timeout=3.0)
+    except Exception as exc:  # a summary must never cost the voice reply
+        logger.info("spoken summary skipped: %s", exc)
+        return text
+
+
 async def synthesize_auto_tts(adapter, text_content: str, source, output_path_for) -> tuple[list[str], Optional[str]]:
     """``(existing_paths, requested_path)``; empty/None on failure (logged, never raised).
     ``output_path_for(platform)`` builds the platform-aware temp path (``.ogg`` for Opus platforms)."""
@@ -46,6 +58,7 @@ async def synthesize_auto_tts(adapter, text_content: str, source, output_path_fo
                 speech_text = adapter.prepare_tts_text(text_content)
                 if not speech_text:
                     raise ValueError("Empty text after markdown cleanup")
+                speech_text = await _spoken_summary(speech_text)
                 requested_path = output_path_for(adapter.platform)
                 paths = await asyncio.to_thread(_synthesize, speech_text, requested_path)
     except Exception as tts_err:  # an auto voice reply never fails the text reply it accompanies
