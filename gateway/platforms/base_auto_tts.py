@@ -41,7 +41,8 @@ async def _spoken_summary(text: str) -> str:
         if len(text) <= GATE_CHARS:
             return text
         return await asyncio.wait_for(asyncio.to_thread(summarize_for_speech, text), timeout=3.0)
-    except Exception as exc:  # a summary must never cost the voice reply
+    except Exception as exc:  # health: allow BLE001 -- a summary must never cost the
+        # voice reply; a failure here means speaking the full text, not an error.
         logger.info("spoken summary skipped: %s", exc)
         return text
 

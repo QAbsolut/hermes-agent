@@ -128,7 +128,7 @@ def _ctx_attachments(lines: list[str], attachments: list[Attachment]) -> None:
 
 
 def _ctx_prior_attempts(
-    lines: list[str], conn: sqlite3.Connection, task_id: str, now: int, *, blind: bool = False
+    lines: list[str], conn: sqlite3.Connection, task_id: str, now: int, *, blind: bool | None = None
 ) -> None:
     """Closed runs on this task (the active run is this worker), newest
     ``_CTX_MAX_PRIOR_ATTEMPTS`` in full, older ones as a one-line marker.
@@ -138,7 +138,14 @@ def _ctx_prior_attempts(
     artifact inherits the author's framing — the exact bias review exists to
     remove. Outcome, error and metadata (files, tests) are still shown, because
     those are facts about the work rather than the author's justification of it.
+
+    When ``blind`` is not passed, it is derived here from the active run's
+    ``claimed`` event, which already carries ``source_status`` — the same signal
+    the caller would have had to compute, kept local so the call site stays one
+    line and the ledger is read in one place.
     """
+    if blind is None:
+        blind = _kb._retry_status_for_run(conn, task_id) == "review"
     all_prior = [r for r in _kb.list_runs(conn, task_id) if r.ended_at is not None]
     shown, omitted_note = _ctx_tail(all_prior, _CTX_MAX_PRIOR_ATTEMPTS, "attempt")
     if not shown:

@@ -14,6 +14,7 @@ import re
 logger = logging.getLogger(__name__)
 
 TASK = "tts_spoken_summary"
+ENV_FLAG = "HERMES_TTS_SPOKEN_SUMMARY"
 GATE_CHARS = 700
 MAX_WORDS = 75
 DEADLINE_S = 3.0
@@ -29,7 +30,7 @@ SYSTEM = (
 
 
 def enabled() -> bool:
-    value = os.environ.get("HERMES_TTS_SPOKEN_SUMMARY", "1").strip().lower()
+    value = os.environ.get(ENV_FLAG, "1").strip().lower()  # health: allow HX002 -- kill switch
     return value not in ("0", "false", "off", "no")
 
 
@@ -71,7 +72,7 @@ def _ask_model(text: str, deadline_s: float) -> str:
     model (hardcoded), which on a busy box costs several more seconds. A daemon thread gives a
     hard wall-clock bound; an abandoned call finishes in the background and is discarded.
     """
-    import threading
+    from agent.memory_provider import spawn_context_thread
 
     result: dict[str, str] = {}
 
@@ -88,18 +89,21 @@ def _ask_model(text: str, deadline_s: float) -> str:
                           {"role": "user", "content": f"<<<\n{text}\n>>>"}],
                 extra_body={"chat_template_kwargs": {"enable_thinking": False}},
             )
-        except Exception as exc:
+        except Exception as exc:  # health: allow BLE001 -- provider-specific classes;
+            # the result dict is the only channel back to the joining thread, and a
+            # raised exception there would kill it silently.
             result["error"] = f"{type(exc).__name__}: {exc}"
             return
         try:
             message = response.choices[0].message
             content = message.get("content") if isinstance(message, dict) else getattr(message, "content", "")
-        except Exception:
+        except Exception:  # health: allow BLE001 -- response shape is provider-dependent
+            # (dict or object); a malformed one must degrade to the extractive path.
             result["error"] = "unreadable response"
             return
         result["text"] = str(content or "").strip()
 
-    thread = threading.Thread(target=worker, name="tts-spoken-summary", daemon=True)
+    thread = spawn_context_thread(worker, name="tts-spoken-summary")
     thread.start()
     thread.join(deadline_s)
     if thread.is_alive():
@@ -115,8 +119,9 @@ def summarize_for_speech(text: str, deadline_s: float = DEADLINE_S) -> str:
         return text
     try:
         candidate = _ask_model(text, deadline_s)
-    except Exception as exc:
-        logger.info("spoken summary unavailable (%s); speaking an extractive summary", exc)
+    except Exception as exc:  # health: allow BLE001 -- belt and braces around _ask_model;
+        # nothing in the speech path may ever propagate into TTS.
+        logger.info("spoken summary unavailable (%s); extractive", exc)
         return extractive_summary(text)
     words = candidate.split()
     if not words or len(words) > MAX_WORDS * RUNWAY:
