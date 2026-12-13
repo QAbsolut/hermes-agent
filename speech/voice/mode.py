@@ -26,6 +26,7 @@ logger = logging.getLogger(__name__)
 
 from hermes_constants import is_termux as _is_termux_environment
 from hermes_platform.host.runtime import is_wsl
+from speech.voice.vad import make_detector
 from speech.voice_mode_transcript import _voice_config, is_voice_stop_phrase, is_whisper_hallucination
 
 # ── Recording parameters ──
@@ -691,10 +692,11 @@ class AudioRecorder(_RecorderBase):
     def _speech_detector(self):
         """The configured speech detector, built once (``voice.vad.engine``: silero | energy)."""
         if self._detector is None:
-            from speech.voice.vad import make_detector
             cfg: dict = {}
             try:
-                from hermes_cli.config import load_config
+                # Lazy on purpose: hermes_cli.config imports back into the speech layer, so a
+                # module-level import here is a cycle.
+                from hermes_cli.config import load_config  # health: allow PLC0415 -- breaks a cycle
                 voice_cfg = load_config().get("voice", {})
                 if isinstance(voice_cfg, dict):
                     cfg = voice_cfg

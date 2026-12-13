@@ -316,31 +316,43 @@ class CLIVoiceMixin:
         spoken word so a misheard command is immediately obvious.
         """
         from cli import _DIM, _RST, _cprint
-        if command == "shorter":
-            self._voice_spoken_tier = "headline"
-            _cprint(f"{_DIM}voice: shorter{_RST}")
-            self._voice_speak_response_async("Shorter.")
-        elif command == "detail":
-            self._voice_spoken_tier = "full"
-            _cprint(f"{_DIM}voice: full detail{_RST}")
-            self._voice_speak_response_async("Full detail.")
-        elif command == "repeat":
+
+        def set_tier(tier: str, label: str, ack: str) -> None:
+            self._voice_spoken_tier = tier  # session-scoped; read back with getattr at speak time
+            _cprint(f"{_DIM}voice: {label}{_RST}")
+            self._voice_speak_response_async(ack)
+
+        def repeat_last() -> None:
             last = getattr(self, "_voice_last_tts_text", "")
             if last:
                 self._voice_speak_response_async(last, verbatim=True)
-        elif command == "rest":
+
+        def read_rest() -> None:
             full = getattr(self, "_voice_last_full_text", "")
             if full:
                 self._voice_speak_response_async(full, verbatim=True)
             else:
                 _cprint(f"{_DIM}voice: nothing to read{_RST}")
 
+        handlers = {
+            "shorter": lambda: set_tier("headline", "shorter", "Shorter."),
+            "detail": lambda: set_tier("full", "full detail", "Full detail."),
+            "repeat": repeat_last,
+            "rest": read_rest,
+        }
+        handler = handlers.get(command)
+        if handler is not None:
+            handler()
+
     def _voice_speak_response_async(self, text: str, verbatim: bool = False) -> None:
         """Schedule TTS and mark it pending before continuous recording can restart."""
         if not self._voice_tts or not text:
             return
         self._voice_tts_done.clear()
-        threading.Thread(target=self._voice_speak_response, args=(text, verbatim), daemon=True).start()
+        # Profile/call scope must survive into the thread: ContextVars do not cross a bare Thread,
+        # and this path runs outside a chat turn where the profile is set by the caller.
+        from agent.memory_provider import spawn_context_thread
+        spawn_context_thread(self._voice_speak_response, args=(text, verbatim), name="voice-tts").start()
         # Barge-in safety net for speak calls outside a chat turn (the agent-turn listener
         # armed in chat() normally covers playback); idempotent via _voice_fd_active.
         if self._voice_continuous:
