@@ -294,6 +294,12 @@ class TTSSpeakRequest(BaseModel):
     text: str
     # A browser that cannot decode Ogg (Safari on iOS before 18.4 and macOS before 15.4) says so and gets MP3.
     plays_ogg: bool = True
+    #: Where the text came from: ``read`` (explicit read-aloud → never compressed),
+    #: ``conversation`` (duplex loop → short by default), ``auto`` (tier from config).
+    #: Spoken length is one policy across every surface; see speech/synthesis/spoken_render.py.
+    mode: Optional[str] = None
+    #: Explicit tier override (``headline`` / ``brief`` / ``full``); wins over ``mode``.
+    tier: Optional[str] = None
 
 class VoiceLiveSessionRequest(BaseModel):
     """POST /api/audio/voice-live/session: open a session on one live voice engine.
