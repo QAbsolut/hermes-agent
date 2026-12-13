@@ -267,6 +267,9 @@ class CanonicalSubmitParams(CanonicalSessionParams):
     voice_context: str | None = None
     interrupted: bool = False
     voice_turn: bool = False
+    # A typed turn whose reply will be read aloud (desktop auto-speak): the spoken-register hint
+    # without the ``voice_chat`` model route ``voice_turn`` binds (``gateway/session_surface.py``).
+    spoken_reply: bool = False
     # Desktop composer presentation, committed per admission (``display_v1``): a hidden widget
     # intent persists ``display_kind=hidden`` (never a user bubble); a large paste's preview is
     # titler input only, never model input.

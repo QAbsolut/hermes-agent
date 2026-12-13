@@ -293,6 +293,20 @@ def test_spoken_reply_is_admitted_as_a_boolean_flag_only():
         admit_surface({'spoken_reply': 'yes'})
 
 
+def test_spoken_reply_passes_the_canonical_wire_contract():
+    """The canonical contract is checked BEFORE the handler, so a surface flag the handler admits
+    but the contract omits is a hard ``invalid_params`` on every desktop prompt."""
+    from tui_gateway.contracts.canonical_sessions import CanonicalSubmitParams
+    from tui_gateway.contracts.registry import CANONICAL_METHODS, canonical_param_problems
+
+    # Exactly what the desktop's submit.ts builds with auto-speak on.
+    params = {'session_id': 's', 'text': 'hello', 'submission_id': 'u-1', 'queued': False,
+              'interrupted': False, 'title_preview': 'hello', 'spoken_reply': True}
+
+    assert canonical_param_problems(CANONICAL_METHODS['prompt.submit'], dict(params)) == []
+    assert CanonicalSubmitParams.model_validate(params).spoken_reply is True
+
+
 def test_arm_surface_turn_projects_spoken_reply_without_the_voice_route():
     from gateway import session_surface as ss
 
@@ -305,3 +319,21 @@ def test_arm_surface_turn_projects_spoken_reply_without_the_voice_route():
 
     assert agent._spoken_reply_pending is True
     assert agent._voice_turn_pending is False, 'a typed turn must not take the voice_chat route'
+
+
+def test_every_admitted_surface_field_reaches_the_canonical_wire_contract():
+    """The one that would have caught `spoken_reply`.
+
+    `prompt.submit` is validated by `CanonicalSubmitParams` (extra="forbid") BEFORE any handler,
+    so a field admitted by `admit_surface` but absent there refuses the whole submit with a bare
+    code — no field name in the error, just "Prompt failed: invalid_params" on every prompt.
+    """
+    from gateway.session_surface import _SUBMIT_FIELDS
+    from tui_gateway.contracts.canonical_sessions import CanonicalSubmitParams
+
+    wire = set(CanonicalSubmitParams.model_fields)
+    missing = sorted(set(_SUBMIT_FIELDS) - wire)
+    assert not missing, (
+        'prompt.submit is refused before the handler for keys the canonical contract does not '
+        f'declare; add them to CanonicalSubmitParams: {missing}'
+    )
