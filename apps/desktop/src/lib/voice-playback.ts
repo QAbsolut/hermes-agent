@@ -670,7 +670,7 @@ async function playSpeechDataUrl(
   options: VoicePlaybackOptions,
   isCurrent: () => boolean
 ): Promise<boolean> {
-  const response = await speakText(speakableText, options)
+  const response = await speakText(speakableText, options, options.source)
 
   if (!isCurrent()) {
     return false

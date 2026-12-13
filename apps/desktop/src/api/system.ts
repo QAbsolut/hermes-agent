@@ -265,12 +265,14 @@ export function transcribeAudio(
 
 // `owner` = the speaking session's (connection, profile) — a Bot's own TTS
 // voice on its own gateway; omitted halves → the active scope.
-export function speakText(text: string, owner?: OwnerScope): Promise<AudioSpeakResponse> {
+export function speakText(text: string, owner?: OwnerScope, mode?: string): Promise<AudioSpeakResponse> {
   return hermesApi<AudioSpeakResponse>({
     ...ownerScoped(owner),
     path: '/api/audio/speak',
     method: 'POST',
-    body: { text },
+    // `mode` selects the spoken-length policy server-side (speech/synthesis/spoken_render.py):
+    // read-aloud is verbatim, the duplex loop is headline-length. Omitted = config default.
+    body: mode ? { text, mode } : { text },
     // TTS blocks until provider synthesis, file read, and base64 encoding
     // finish. Remote providers and large messages regularly exceed the
     // default 15s Electron backend timeout.

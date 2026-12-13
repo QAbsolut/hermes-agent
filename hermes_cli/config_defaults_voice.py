@@ -26,7 +26,22 @@ VOICE_DEFAULTS = {
     "beep_volume": 0.3,  # beep amplitude multiplier, 0.0-1.0
     "thinking_sound": True,  # ambient bubble sound while the agent works (volume = beep_volume)
     "silence_threshold": 200,  # RMS below this = silence (0-32767)
-    "silence_duration": 3.0,  # seconds of silence before auto-stop
+    # End-of-utterance window. One fixed value serves neither end: shipped assistants sit near
+    # 500 ms for a command, and published work found that window cutting off ~36% of complex
+    # utterances, with 1–2.5 s the band for long free-form speech. So: commit fast until the
+    # live partial passes ``long_utterance_words``, then give the long band.
+    "silence_duration": 0.8,  # seconds of silence before auto-stop (short/command band)
+    "silence_duration_long": 2.2,  # ...once the utterance looks like a real request
+    "long_utterance_words": 8,  # word count at which the long band takes over
+    # How much of a reply is spoken (speech/synthesis/spoken_render.py):
+    #   headline — ~20 words, the verdict plus one consequence (default for conversation)
+    #   brief    — ~50 words
+    #   full     — verbatim; only an explicit "read this aloud" or "read it all" does this
+    # Overridable per session by voice ("shorter" / "read it all").
+    "spoken_tier": "headline",
+    # Spoken controls steer the voice layer, not the agent. Mapping of phrase -> command
+    # (shorter | detail | repeat | rest) merged over the built-in vocabulary; [] disables.
+    "control_phrases": {},
     "barge_in": True,  # interrupt the agent / stop TTS when the user starts talking
     # Trip suppression after TTS onset (mic stays live the whole turn).
     "barge_in_grace_seconds": 0.5,

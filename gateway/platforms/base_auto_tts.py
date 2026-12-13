@@ -35,12 +35,20 @@ def _synthesize(text: str, output_path: str) -> list[str]:
 
 
 async def _spoken_summary(text: str) -> str:
-    """Long replies are spoken as a checked summary; any failure keeps the full text."""
+    """Long replies are spoken as a checked summary; any failure keeps the full text.
+
+    Policy lives in ``speech.synthesis.spoken_render`` so the desktop session, the CLI and this
+    platform path cannot drift apart again (#voice-render). Before that, only this path
+    compressed a reply: the desktop read a 1,200-character answer aloud in full.
+    """
     try:
-        from speech.synthesis.spoken_summary import GATE_CHARS, summarize_for_speech
-        if len(text) <= GATE_CHARS:
+        from speech.synthesis.spoken_render import _config_tier, TIERS, render_for_speech
+        tier = _config_tier() or "brief"
+        # Fast path: under every tier's gate this is verbatim, so skip the thread hop.
+        if len(text) <= TIERS[tier].gate_chars:
             return text
-        return await asyncio.wait_for(asyncio.to_thread(summarize_for_speech, text), timeout=3.0)
+        return await asyncio.wait_for(
+            asyncio.to_thread(render_for_speech, text, tier=tier), timeout=3.5)
     except Exception as exc:  # health: allow BLE001 -- a summary must never cost the
         # voice reply; a failure here means speaking the full text, not an error.
         logger.info("spoken summary skipped: %s", exc)

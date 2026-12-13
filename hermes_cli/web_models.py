@@ -274,6 +274,12 @@ class DebugShareRequest(BaseModel):
 
 class TTSSpeakRequest(BaseModel):
     text: str
+    #: Where the text came from: ``read`` (explicit read-aloud → never compressed),
+    #: ``conversation`` (duplex loop → short by default), ``auto`` (tier from config).
+    #: Spoken length is one policy across every surface; see speech/synthesis/spoken_render.py.
+    mode: Optional[str] = None
+    #: Explicit tier override (``headline`` / ``brief`` / ``full``); wins over ``mode``.
+    tier: Optional[str] = None
 
 class VoiceLiveSessionRequest(BaseModel):
     """POST /api/audio/voice-live/session: the renderer's WebRTC SDP offer plus optional prior

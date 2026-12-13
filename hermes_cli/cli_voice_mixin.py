@@ -184,8 +184,27 @@ class CLIVoiceMixin:
         threading.Thread(target=_restart_recording, daemon=True).start()
 
     def _voice_on_live_partial(self, text: str) -> None:
-        """Live STT partial (``stt.streaming``): shown in the input placeholder while recording."""
+        """Live STT partial (``stt.streaming``): shown in the input placeholder while recording.
+
+        Also the endpointing signal: while a partial is short the recorder commits fast (a
+        command should not wait two seconds), and once the request grows past
+        ``voice.long_utterance_words`` it gets the long band (a real question should not be cut
+        off mid-thought). Without streaming partials the configured window is used unchanged.
+        """
         self._voice_live_text = text
+        rec = getattr(self, "_voice_recorder", None)
+        if rec is not None:
+            try:
+                from speech.voice_mode_transcript import endpoint_silence_seconds
+                voice_cfg = _config_section("voice")
+                short_s = _numeric_or(voice_cfg.get("silence_duration"), 0.7)
+                long_s = _numeric_or(voice_cfg.get("silence_duration_long"), max(short_s, 2.0))
+                long_words = int(_numeric_or(voice_cfg.get("long_utterance_words"), 8))
+                rec._silence_duration = endpoint_silence_seconds(
+                    text, short_s=short_s, long_s=long_s, long_words=long_words)
+            except Exception as exc:  # health: allow BLE001 -- endpointing is best-effort
+                from cli import logger as _cli_logger
+                _cli_logger.debug("adaptive endpointing skipped: %s", exc)
         self._voice_invalidate()
 
     def _voice_stop_and_transcribe(self):
@@ -217,7 +236,7 @@ class CLIVoiceMixin:
                 _cprint(f"{_DIM}{t('cli.voice.preparing_stt', model=stt_model)}{_RST}")
             else:
                 _cprint(f"{_DIM}{t('cli.voice.transcribing')}{_RST}")
-            from speech.voice_mode_transcript import is_voice_stop_phrase
+            from speech.voice_mode_transcript import is_voice_stop_phrase, voice_control_command
             from speech.voice.mode import transcribe_recording
             result = transcribe_recording(wav_path, model=stt_model)
             if result.get("success") and result.get("transcript", "").strip():
@@ -226,6 +245,13 @@ class CLIVoiceMixin:
                     # Bare "stop" (or configured phrase) ends the voice chat, not a turn.
                     _cprint(f"{_DIM}{t('cli.voice.stop_phrase')}{_RST}")
                     self._disable_voice_mode()
+                    return
+                control = voice_control_command(transcript)
+                if control:
+                    # Spoken controls steer the voice layer, never the agent: "shorter" must
+                    # not become a message the model has to interpret (#voice-controls).
+                    self._voice_handle_control(control)
+                    submitted = False
                     return
                 self._attached_images.clear()
                 self._voice_invalidate()
@@ -281,24 +307,58 @@ class CLIVoiceMixin:
                 and not stop_continuous_restart):
                 self._voice_restart_recording_async()
 
-    def _voice_speak_response_async(self, text: str) -> None:
+    def _voice_handle_control(self, command: str) -> None:
+        """Apply a spoken control to the voice layer itself, never to the agent.
+
+        ``shorter``/``detail`` set the tier for subsequent replies (session-scoped: a new voice
+        session starts from ``voice.spoken_tier``). ``repeat`` re-speaks what was just spoken;
+        ``rest`` reads the full text behind a shortened reply. Each acknowledges with one short
+        spoken word so a misheard command is immediately obvious.
+        """
+        from cli import _DIM, _RST, _cprint
+        if command == "shorter":
+            self._voice_spoken_tier = "headline"
+            _cprint(f"{_DIM}voice: shorter{_RST}")
+            self._voice_speak_response_async("Shorter.")
+        elif command == "detail":
+            self._voice_spoken_tier = "full"
+            _cprint(f"{_DIM}voice: full detail{_RST}")
+            self._voice_speak_response_async("Full detail.")
+        elif command == "repeat":
+            last = getattr(self, "_voice_last_tts_text", "")
+            if last:
+                self._voice_speak_response_async(last, verbatim=True)
+        elif command == "rest":
+            full = getattr(self, "_voice_last_full_text", "")
+            if full:
+                self._voice_speak_response_async(full, verbatim=True)
+            else:
+                _cprint(f"{_DIM}voice: nothing to read{_RST}")
+
+    def _voice_speak_response_async(self, text: str, verbatim: bool = False) -> None:
         """Schedule TTS and mark it pending before continuous recording can restart."""
         if not self._voice_tts or not text:
             return
         self._voice_tts_done.clear()
-        threading.Thread(target=self._voice_speak_response, args=(text,), daemon=True).start()
+        threading.Thread(target=self._voice_speak_response, args=(text, verbatim), daemon=True).start()
         # Barge-in safety net for speak calls outside a chat turn (the agent-turn listener
         # armed in chat() normally covers playback); idempotent via _voice_fd_active.
         if self._voice_continuous:
             threading.Thread(target=self._voice_full_duplex_listener, daemon=True).start()
 
-    def _voice_speak_response(self, text: str):
+    def _voice_speak_response(self, text: str, verbatim: bool = False):
         """Speak the agent's response aloud using TTS (runs in background thread)."""
         from cli import _DIM, _RST, _cprint, logger
         if not self._voice_tts:
             return
         self._voice_tts_done.clear()
         try:
+            # Presence gate: never speak into a call or a locked session. Fail-open — only a
+            # positive report from the presence service suppresses speech (speech/voice/gating).
+            from speech.voice.gating import should_speak
+            if not should_speak(mode="conversation"):
+                _cprint(f"{_DIM}voice: presence says a call is live — reply left in text{_RST}")
+                return
             from tools.tts_tool import text_to_speech_tool
             from speech.voice.mode import play_audio_file
             # Shared cleaner strips markdown/emoji/⋗ blocks/verifier footer; the TTS tool owns
@@ -321,6 +381,21 @@ class CLIVoiceMixin:
                 tts_text = tts_text.strip()
             if not tts_text:
                 return
+            # One spoken-length policy across every surface (speech/synthesis/spoken_render.py).
+            # Before this, only the messaging-platform path compressed a long reply; the CLI and
+            # the desktop read the whole text aloud — 51 s of audio for a 1,200-character answer.
+            # ``_voice_last_full_text`` keeps the unspeakable original so "read the rest" can
+            # offer it without a second generation.
+            self._voice_last_full_text = text
+            try:
+                from speech.synthesis.spoken_render import render_for_speech
+                tts_text = render_for_speech(
+                    tts_text,
+                    tier="full" if verbatim else getattr(self, "_voice_spoken_tier", None),
+                    mode="conversation",
+                )
+            except Exception as exc:  # health: allow BLE001 -- rendering must never block speech
+                logger.info("spoken render unavailable, speaking verbatim: %s", exc)
             self._voice_last_tts_text = tts_text
             # MP3 for CLI playback (afplay doesn't handle OGG well); the TTS tool may
             # auto-convert MP3->OGG but the original MP3 remains.
@@ -445,10 +520,16 @@ class CLIVoiceMixin:
             result = transcribe_recording(wav_path, model=self._voice_stt_model())
             transcript = (result.get("transcript") or "").strip() if result.get("success") else ""
             if transcript:
-                from speech.voice_mode_transcript import is_voice_stop_phrase
+                from speech.voice_mode_transcript import is_voice_stop_phrase, voice_control_command
                 if is_voice_stop_phrase(transcript):
                     _cprint(f"\n{_DIM}{t('cli.voice.stop_phrase')}{_RST}")
                     self._disable_voice_mode()
+                    return
+                control = voice_control_command(transcript)
+                if control:
+                    # Interrupting to say "shorter" is the natural way to steer verbosity:
+                    # it must act on the voice layer during playback, not queue a turn.
+                    self._voice_handle_control(control)
                     return
                 # Fail-closed echo guard: playback-phase capture has no echo cancellation, so
                 # a close match for what Hermes just spoke is speaker bleed, not a user turn.

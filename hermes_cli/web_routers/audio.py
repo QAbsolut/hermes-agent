@@ -312,7 +312,16 @@ async def speak_text(payload: TTSSpeakRequest, profile: Optional[str] = None):
     with http_failure("Desktop voice TTS failed", 500, "Speech synthesis failed"):
         from tools.tts_tool import text_to_speech_tool
 
-        result_json = await _run_config_scoped(profile, lambda: text_to_speech_tool(text))
+        def _render_and_synthesize():
+            # Spoken length is policy, not a per-surface decision: resolve the tier here so
+            # auto-speak, the duplex loop and an explicit read-aloud all obey one rule.
+            # ``mode='read'`` (the user clicked read-aloud) is never compressed.
+            from speech.synthesis.spoken_render import render_for_speech
+
+            spoken = render_for_speech(text, tier=payload.tier, mode=payload.mode)
+            return text_to_speech_tool(spoken)
+
+        result_json = await _run_config_scoped(profile, _render_and_synthesize)
 
     try:
         result = json.loads(result_json) if isinstance(result_json, str) else result_json
