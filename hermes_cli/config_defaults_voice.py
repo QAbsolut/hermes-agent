@@ -39,6 +39,11 @@ VOICE_DEFAULTS = {
     #   full     — verbatim; only an explicit "read this aloud" or "read it all" does this
     # Overridable per session by voice ("shorter" / "read it all").
     "spoken_tier": "headline",
+    # Voice turns get a spoken-register instruction: verdict in ~30 words, detail under a
+    # "Details" heading on screen but never read aloud (agent/voice_turn_route.py). This is the
+    # lever that makes a conversation answer short at the source, where streaming playback would
+    # otherwise read every sentence of a long reply.
+    "spoken_register": True,
     # Spoken controls steer the voice layer, not the agent. Mapping of phrase -> command
     # (shorter | detail | repeat | rest) merged over the built-in vocabulary; [] disables.
     "control_phrases": {},

@@ -133,10 +133,64 @@ def _warn_once(agent: Any, target: dict[str, Any], reason: str) -> None:
 
 
 def begin_voice_turn_route(agent: Any, messages: list[dict[str, Any]], system_prompt: Any) -> Any:
-    """Bind the voice route for a marked turn; returns the system prompt the turn should send."""
+    """Bind the voice route for a marked turn; returns the system prompt the turn should send.
+
+    The spoken-register hint is added HERE, on every exit path, because this is the only place
+    that knows a turn is voice across all surfaces (CLI voice input, the Desktop conversation, a
+    messaging voice note): they all go through ``_voice_turn_pending``. It is added to the
+    returned copy only — never to ``agent._cached_system_prompt``, which is reused by later turns.
+    """
     if not getattr(agent, "_voice_turn_pending", False):
         return system_prompt
     agent._voice_turn_pending = False
+    return _with_spoken_register(_bind_voice_route(agent, messages, system_prompt))
+
+
+# A voice turn is answered for the ear, but the screen is still the record. Without this the
+# model writes a status report, the client speaks it sentence by sentence, and the user hears a
+# page. Research is consistent that speech carries gist, not identifiers: spoken identifier
+# accuracy is ~82% even in clean data, and negation read aloud is easy to miss. So: verdict
+# first, detail on screen.
+SPOKEN_REGISTER_HINT = (
+    "Voice turn — this reply is read aloud.\n"
+    "- Lead with the verdict in one or two sentences (aim for 30 words or fewer).\n"
+    "- Put the supporting detail, numbers, file paths, commands and code in the text body after "
+    "a \"Details\" heading: it stays on screen and is not read aloud.\n"
+    "- Never read out code, logs, tables, URLs, paths or long lists.\n"
+    "- Say what changed and what to do next; skip restating the question."
+)
+SPOKEN_REGISTER_ENV = "HERMES_VOICE_SPOKEN_REGISTER"
+
+
+def _spoken_register_enabled() -> bool:
+    import os
+
+    if os.environ.get(SPOKEN_REGISTER_ENV, "1").strip().lower() in ("0", "false", "off", "no"):
+        return False
+    try:
+        from hermes_cli.config import load_config
+
+        voice_cfg = load_config().get("voice", {})
+        if isinstance(voice_cfg, dict):
+            return voice_cfg.get("spoken_register", True) not in (False, "false", "off", "no", 0)
+    except Exception as exc:  # health: allow BLE001 -- a config failure keeps the default on
+        logger.debug("spoken register config unavailable: %s", exc)
+    return True
+
+
+def _with_spoken_register(prompt: Any) -> Any:
+    """``prompt`` with the spoken-register hint appended (once), or unchanged when disabled."""
+    if not isinstance(prompt, str) or not prompt:
+        return prompt
+    if not _spoken_register_enabled():
+        return prompt
+    if SPOKEN_REGISTER_HINT.splitlines()[0] in prompt:
+        return prompt
+    return f"{prompt.rstrip()}\n\n{SPOKEN_REGISTER_HINT}\n"
+
+
+def _bind_voice_route(agent: Any, messages: list[dict[str, Any]], system_prompt: Any) -> Any:
+    """Bind the ``auxiliary.voice_chat`` route for this turn (the pre-hint body)."""
     from agent.auxiliary_task_config import _get_auxiliary_task_config
     from hermes_constants import parse_reasoning_effort
     cfg = _get_auxiliary_task_config(TASK)
