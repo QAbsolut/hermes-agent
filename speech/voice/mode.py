@@ -682,9 +682,46 @@ class AudioRecorder(_RecorderBase):
         # Hard cap, wired from voice.max_recording_seconds by the CLI before each recording; 0 = none.
         self._max_recording_seconds: float = 0.0
         self._peak_rms: int = 0  # for the speech-presence check in stop()
+        # Speech detector: silero when the model + onnxruntime are present, else the historical
+        # absolute-RMS rule (speech/voice/vad.py). Built lazily so importing this module never
+        # pulls onnxruntime.
+        self._detector: Any = None
         self._reset_detection_state()
 
+    def _speech_detector(self):
+        """The configured speech detector, built once (``voice.vad.engine``: silero | energy)."""
+        if self._detector is None:
+            from speech.voice.vad import make_detector
+            cfg: dict = {}
+            try:
+                from hermes_cli.config import load_config
+                voice_cfg = load_config().get("voice", {})
+                if isinstance(voice_cfg, dict):
+                    cfg = voice_cfg
+            except Exception as exc:  # health: allow BLE001 -- config is best-effort here
+                logger.debug("voice config unavailable for VAD: %s", exc)
+            if not cfg:
+                cfg = {"silence_threshold": self._silence_threshold}
+            elif "silence_threshold" not in cfg:
+                cfg = {**cfg, "silence_threshold": self._silence_threshold}
+            self._detector = make_detector(cfg)
+        return self._detector
+
+    def _speech_detected(self, indata: Any) -> bool:
+        """One block (frames, channels) → is this speech?"""
+        block = indata
+        if getattr(block, "ndim", 1) > 1:
+            block = block[:, 0]
+        return bool(self._speech_detector().is_speech(block))
+
     def _reset_detection_state(self) -> None:
+        # A new recording starts a fresh VAD context (silero carries recurrent state).
+        detector = getattr(self, "_detector", None)
+        if detector is not None and hasattr(detector, "reset"):
+            try:
+                detector.reset()
+            except Exception as exc:  # health: allow BLE001 -- reset is best-effort
+                logger.debug("VAD reset failed: %s", exc)
         self._has_spoken = False
         # speech attempt / its dip / silence run / sustained resume after silence / resume dip
         self._speech_start = self._dip_start = self._silence_start = 0.0
@@ -695,11 +732,11 @@ class AudioRecorder(_RecorderBase):
         cap = self._max_recording_seconds
         return bool(cap and cap > 0 and elapsed >= cap)
 
-    def _track_speech(self, rms: int, now: float) -> None:
+    def _track_speech(self, is_speech: bool, now: float) -> None:
         """Advance the speech/dip trackers for one block. Speech is confirmed after
-        ``_min_speech_duration`` above threshold, tolerating dips < ``_max_dip_tolerance``
+        ``_min_speech_duration`` of detected speech, tolerating dips < ``_max_dip_tolerance``
         (micro-pauses); afterwards only SUSTAINED resumed speech resets the silence timer."""
-        if rms > self._silence_threshold:
+        if is_speech:
             self._dip_start = 0.0
             if self._speech_start == 0.0:
                 self._speech_start = now
@@ -732,11 +769,11 @@ class AudioRecorder(_RecorderBase):
                 self._speech_start = 0.0
                 self._dip_start = 0.0
 
-    def _should_auto_stop(self, rms: int, now: float) -> bool:
+    def _should_auto_stop(self, is_speech: bool, now: float) -> bool:
         """Spoke then silent for ``_silence_duration``; no speech for ``_max_wait``;
         or the hard cap elapsed (independent of speech)."""
         elapsed = now - self._start_time
-        if self._has_spoken and rms <= self._silence_threshold:
+        if self._has_spoken and not is_speech:
             if self._silence_start == 0.0:
                 self._silence_start = now
             elif now - self._silence_start >= self._silence_duration:
@@ -775,8 +812,9 @@ class AudioRecorder(_RecorderBase):
         if self._on_silence_stop is None:
             return
         now = time.monotonic()
-        self._track_speech(rms, now)
-        if self._should_auto_stop(rms, now):
+        is_speech = self._speech_detected(indata)
+        self._track_speech(is_speech, now)
+        if self._should_auto_stop(is_speech, now):
             self._fire_silence_callback()
 
     def _ensure_stream(self) -> None:

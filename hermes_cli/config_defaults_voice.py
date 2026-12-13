@@ -42,6 +42,13 @@ VOICE_DEFAULTS = {
     # Spoken controls steer the voice layer, not the agent. Mapping of phrase -> command
     # (shorter | detail | repeat | rest) merged over the built-in vocabulary; [] disables.
     "control_phrases": {},
+    # Speech detector for the live recorder (speech/voice/vad.py):
+    #   silero — ONNX model, measured 0.08 ms per 96 ms window (RTF 0.0008) on one CPU thread.
+    #            Separates speech from a moved noise floor: on a 5.9 s TTS file the absolute-RMS
+    #            rule called 93% of blocks speech (pauses included) where Silero called 38%.
+    #   energy — the historical fixed-threshold rule, used automatically when the model or
+    #            onnxruntime is missing. A VAD engine must never take voice mode down.
+    "vad": {"engine": "silero", "model": "~/.hermes/models/silero_vad.onnx", "threshold": 0.5},
     "barge_in": True,  # interrupt the agent / stop TTS when the user starts talking
     # Trip suppression after TTS onset (mic stays live the whole turn).
     "barge_in_grace_seconds": 0.5,
