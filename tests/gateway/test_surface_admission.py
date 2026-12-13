@@ -278,3 +278,30 @@ def test_managed_worker_turn_carries_the_committed_surface_to_the_model(tmp_path
     assert turns['plain'] == ('main-model', 'PLAIN_TURN'), 'the following typed turn carries no surface'
     # The voice route rewrites only its own request's model identity; main-model turns share one prefix.
     assert len({r['messages'][0]['content'] for r in model.requests if r['model'] == 'main-model'}) == 1
+
+
+def test_spoken_reply_is_admitted_as_a_boolean_flag_only():
+    """Auto-speak marks a TYPED turn whose reply is read aloud — separate from `voice_turn`."""
+    from gateway.session_authority import AuthorityRefusal
+    from gateway.session_surface import admit_surface
+
+    assert admit_surface({'spoken_reply': True}) == {'surface_v1': {'spoken_reply': True}}
+    assert admit_surface({'spoken_reply': False}) == {}
+    assert admit_surface({'voice_turn': True, 'spoken_reply': True})['surface_v1'] == {
+        'voice_turn': True, 'spoken_reply': True}
+    with pytest.raises(AuthorityRefusal):
+        admit_surface({'spoken_reply': 'yes'})
+
+
+def test_arm_surface_turn_projects_spoken_reply_without_the_voice_route():
+    from gateway import session_surface as ss
+
+    token = ss._surface_turn.set({'spoken_reply': True})
+    try:
+        agent = SimpleNamespace()
+        ss.arm_surface_turn(agent)
+    finally:
+        ss._surface_turn.reset(token)
+
+    assert agent._spoken_reply_pending is True
+    assert agent._voice_turn_pending is False, 'a typed turn must not take the voice_chat route'

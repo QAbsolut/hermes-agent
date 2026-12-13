@@ -17,7 +17,7 @@ from persistence.core.errors import AuthorityRefusal
 
 SURFACES = frozenset({'hud', 'voice-live'})
 _VOICE_CONTEXT_LIMIT = 6000
-_SUBMIT_FIELDS = ('surface', 'voice_context', 'interrupted', 'voice_turn')
+_SUBMIT_FIELDS = ('surface', 'voice_context', 'interrupted', 'voice_turn', 'spoken_reply')
 _surface_turn = ContextVar('surface_turn', default=None)
 
 
@@ -27,10 +27,15 @@ def submit_surface_fields(params):
 
 
 def admit_surface(params):
-    """Wire ``surface`` / ``voice_context`` / ``interrupted`` / ``voice_turn`` and the owner-stamped
-    ``client`` -> committed ``surface_v1`` (``{}`` when absent). ``voice_turn`` marks a spoken voice-mode
-    turn: it runs on ``auxiliary.voice_chat``."""
-    surface, context, interrupted, voice_turn = (params.get(key) for key in _SUBMIT_FIELDS)
+    """Wire ``surface`` / ``voice_context`` / ``interrupted`` / ``voice_turn`` / ``spoken_reply`` and
+    the owner-stamped ``client`` -> committed ``surface_v1`` (``{}`` when absent).
+
+    ``voice_turn`` marks a spoken voice-mode *input* turn: it runs on ``auxiliary.voice_chat``.
+    ``spoken_reply`` is different and narrower — the reply will be READ ALOUD (desktop auto-speak)
+    although the input was typed. The two are kept apart on purpose: the spoken reply must be
+    written for the ear, but it has no business on the voice model route.
+    """
+    surface, context, interrupted, voice_turn, spoken_reply = (params.get(key) for key in _SUBMIT_FIELDS)
     client = params.get('client')
     if surface is not None and surface not in SURFACES:
         raise AuthorityRefusal('invalid_params')
@@ -38,7 +43,7 @@ def admit_surface(params):
     # a client smuggling model input past the persisted row.
     if context is not None and (surface != 'voice-live' or not isinstance(context, str)):
         raise AuthorityRefusal('invalid_params')
-    if any(flag is not None and type(flag) is not bool for flag in (interrupted, voice_turn)):
+    if any(flag is not None and type(flag) is not bool for flag in (interrupted, voice_turn, spoken_reply)):
         raise AuthorityRefusal('invalid_params')
     if client is not None and client_problem(client) is not None:
         raise AuthorityRefusal('invalid_params')
@@ -51,6 +56,8 @@ def admit_surface(params):
         committed['interrupted'] = True
     if voice_turn:
         committed['voice_turn'] = True
+    if spoken_reply:
+        committed['spoken_reply'] = True
     if client is not None:
         committed['client'] = normalized_client(client)
     return {'surface_v1': committed} if committed else {}
@@ -105,6 +112,11 @@ def surface_voice_turn():
     return bool((_surface_turn.get() or {}).get('voice_turn'))
 
 
+def surface_spoken_reply():
+    """Whether the executing admission's reply will be read aloud (auto-speak on a typed turn)."""
+    return bool((_surface_turn.get() or {}).get('spoken_reply'))
+
+
 def surface_turn_client():
     """A copy of the client label the executing admission was stamped with, or ``None``."""
     client = (_surface_turn.get() or {}).get('client')
@@ -123,7 +135,12 @@ def arm_surface_turn(agent, notes=(), voice_turn=False):
     """Project the executing admission's surface onto the agent's one-turn inputs, the same way in
     process and in a managed worker: the ``auxiliary.voice_chat`` marker and the must-deliver notes
     that ride the current user message (never the system prompt). Assigned unconditionally so a
-    reused agent never replays a stale note or route."""
+    reused agent never replays a stale note or route.
+
+    ``_spoken_reply_pending`` is separate: a typed turn whose reply will be read aloud needs the
+    spoken-register prompt (agent/voice_turn_route.py) but must NOT be routed to the voice model.
+    """
     agent._voice_turn_pending = bool(voice_turn) or surface_voice_turn()
+    agent._spoken_reply_pending = surface_spoken_reply()
     agent._gateway_turn_context_notes = '\n\n'.join(
         note for note in (*notes, surface_turn_note(agent)) if note)

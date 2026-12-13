@@ -135,14 +135,26 @@ def _warn_once(agent: Any, target: dict[str, Any], reason: str) -> None:
 def begin_voice_turn_route(agent: Any, messages: list[dict[str, Any]], system_prompt: Any) -> Any:
     """Bind the voice route for a marked turn; returns the system prompt the turn should send.
 
-    The spoken-register hint is added HERE, on every exit path, because this is the only place
-    that knows a turn is voice across all surfaces (CLI voice input, the Desktop conversation, a
-    messaging voice note): they all go through ``_voice_turn_pending``. It is added to the
-    returned copy only — never to ``agent._cached_system_prompt``, which is reused by later turns.
+    Two independent markers can arrive here:
+
+    ``_voice_turn_pending``  the *input* came from voice — the hint PLUS the ``voice_chat`` route;
+    ``_spoken_reply_pending`` the reply will be read aloud although the input was typed (desktop
+                             auto-speak) — the hint only. Answering for the ear is right in both
+                             cases; putting a typed turn on the voice model is not.
+
+    The spoken-register hint is added on every exit path because this is the only place that
+    knows a turn is spoken across all surfaces. It is added to the returned copy only — never to
+    ``agent._cached_system_prompt``, which later non-spoken turns reuse.
     """
-    if not getattr(agent, "_voice_turn_pending", False):
+    voice_turn = bool(getattr(agent, "_voice_turn_pending", False))
+    spoken_reply = bool(getattr(agent, "_spoken_reply_pending", False))
+    if not (voice_turn or spoken_reply):
         return system_prompt
+    # Both markers describe THIS turn only; consume them whether or not a route is bound.
     agent._voice_turn_pending = False
+    agent._spoken_reply_pending = False
+    if not voice_turn:
+        return _with_spoken_register(system_prompt)
     return _with_spoken_register(_bind_voice_route(agent, messages, system_prompt))
 
 

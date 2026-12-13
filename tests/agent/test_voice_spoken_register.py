@@ -14,6 +14,7 @@ PROMPT = "You are Hermes."
 class Agent:
     def __init__(self, pending=True):
         self._voice_turn_pending = pending
+        self._spoken_reply_pending = False
         self._cached_system_prompt = PROMPT
 
 
@@ -28,6 +29,37 @@ def test_hint_is_added_to_a_voice_turn():
     out = vr.begin_voice_turn_route(Agent(), [], PROMPT)
     assert out.startswith(PROMPT)
     assert vr.SPOKEN_REGISTER_HINT in out
+
+
+def test_a_typed_turn_whose_reply_is_read_aloud_gets_the_hint(monkeypatch):
+    """Auto-speak on a typed turn: answer for the ear, but stay off the voice model route."""
+    bound = []
+    monkeypatch.setattr(vr, "_bind_voice_route", lambda a, m, p: bound.append(1) or p)
+    agent = Agent(pending=False)
+    agent._spoken_reply_pending = True
+
+    out = vr.begin_voice_turn_route(agent, [], PROMPT)
+
+    assert vr.SPOKEN_REGISTER_HINT in out
+    assert not bound, "a typed turn must not be routed to the voice model"
+    assert agent._spoken_reply_pending is False
+
+
+def test_both_markers_bind_the_route_and_add_the_hint(monkeypatch):
+    bound = []
+    monkeypatch.setattr(vr, "_bind_voice_route", lambda a, m, p: bound.append(1) or p)
+    agent = Agent()
+    agent._spoken_reply_pending = True
+
+    out = vr.begin_voice_turn_route(agent, [], PROMPT)
+
+    assert vr.SPOKEN_REGISTER_HINT in out and bound == [1]
+
+
+def test_neither_marker_leaves_the_prompt_alone():
+    agent = Agent(pending=False)
+    agent._spoken_reply_pending = False
+    assert vr.begin_voice_turn_route(agent, [], PROMPT) == PROMPT
 
 
 def test_plain_turn_is_untouched():

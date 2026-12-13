@@ -44,6 +44,7 @@ import { recordSessionSubmitScope } from '@/store/session-live-source'
 import { profileScopeForSessionOwner } from '@/store/session-request-router'
 import { $sessionStates, $sessionTiles } from '@/store/session-states'
 import { $failedSendRollsBack } from '@/store/shell-policy'
+import { $autoSpeakReplies } from '@/store/voice-prefs'
 import type { SessionInfo } from '@/types/hermes'
 
 import { cronRunWriteGateApplies, refreshCronRunWriteGate } from '../../../cron/open-cron-run'
@@ -1245,6 +1246,10 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           ...(options?.surface && { surface: options.surface }),
           ...(options?.surface && options.voiceContext && { voice_context: options.voiceContext }),
           ...(options?.voiceTurn && { voice_turn: true }),
+          // Auto-speak is on: this typed turn's reply will be READ ALOUD. The gateway turns that
+          // into the spoken-register hint (verdict first, detail on screen) without putting a
+          // typed turn on the voice model route — which is exactly what `voice_turn` would do.
+          ...($autoSpeakReplies.get() && { spoken_reply: true }),
           // A queue drain is a "run after" message, never a live-turn
           // correction. The flag tells the gateway's busy path to hold it for
           // the next turn untouched — without it, losing the settle race
