@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import json
 import logging
+import time
+from datetime import UTC, datetime
 from pathlib import Path
 from hermes_dir_acl import make_user_dir
 
@@ -20,11 +22,11 @@ from utils import atomic_json_write
 
 logger = logging.getLogger(__name__)
 _warned: set[Path] = set()
+_STALE_REPLAY_AFTER_S = 3600  # a record parked longer than this is stamped with its own date
 
 
 def defer(key: str, job: dict, content: str, home: Path, *, for_failure: bool) -> None:
     """Park one never-admitted output under its delivery id; a later tick hands it to the owner."""
-    import time
     root = get_hermes_home().resolve() / "cron" / "bot_chat_pending"
     make_user_dir(root, parents=True, exist_ok=True, mode=0o700)
     path = root / f"{key}.json"
@@ -84,6 +86,30 @@ def park(job: dict, key: str, content: str, home: Path, target: str, *, for_fail
     return f"{target} queued (receipt {key}): {why}; admitted once it clears"
 
 
+def _recorded_at(record: dict) -> float | None:
+    """The record's own recording time (epoch seconds), when its ``sequence`` is a plausible stamp."""
+    sequence = record.get("sequence")
+    if not isinstance(sequence, int) or isinstance(sequence, bool) or sequence <= 0:
+        return None
+    recorded = sequence / 1_000_000_000
+    return recorded if 1_577_836_800 <= recorded < time.time() else None
+
+
+def _replay_message(record: dict) -> str:
+    """The inbound turn for a parked record; an old one opens with the date it was recorded.
+
+    A backlog replayed later must not read as fresh output. The stamp comes from the record's own
+    ``sequence``, so a same-id resend carries the same message (the authority refuses a changed one).
+    """
+    from cron.scheduler_delivery import bot_chat_message
+    message = bot_chat_message(record.get("job") or {}, record["content"])
+    recorded = _recorded_at(record)
+    if recorded is None or time.time() - recorded < _STALE_REPLAY_AFTER_S:
+        return message
+    stamp = datetime.fromtimestamp(recorded, tz=UTC).strftime("%Y-%m-%d %H:%M UTC")
+    return f"[Delayed delivery — recorded {stamp}; this cron output is historical]\n{message}"
+
+
 def _malformed(record: dict) -> str:
     """Why *record* can never be handed off (empty when its required fields are usable)."""
     missing = [key for key in ("id", "home", "content")
@@ -97,7 +123,7 @@ def _malformed(record: dict) -> str:
 
 def _dispose(path: Path, record: dict) -> bool:
     """Decide one queued record in place; False leaves it queued for a later tick."""
-    from cron.scheduler_delivery import BOT_CHAT_POLICY_PLATFORM, bot_chat_message
+    from cron.scheduler_delivery import BOT_CHAT_POLICY_PLATFORM
     from gateway.warning_notifications import warning_notifications_enabled
     from hermes_cli.config_effective import load_user_config_effective
     from bots.live_delivery import deliver_to_live_owner, find_canonical_live_owner
@@ -121,7 +147,7 @@ def _dispose(path: Path, record: dict) -> bool:
             return False
         try:
             receipt = deliver_to_live_owner(
-                home, owner, bot_chat_message(record.get("job") or {}, record["content"]),
+                home, owner, _replay_message(record),
                 delivery_id=record["id"], notification_category="diagnostic" if for_failure else "result")
         except Exception as exc:
             # The door is idempotent per id (a replay returns the existing receipt), so the

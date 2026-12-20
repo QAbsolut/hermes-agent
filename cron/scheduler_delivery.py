@@ -820,9 +820,8 @@ def _deliver_to_bot_chat(job: dict, content: str, profile: str, *,
         from hermes_cli.config_effective import load_user_config_effective
         suppress_notification = for_failure and not warning_notifications_enabled(
             BOT_CHAT_POLICY_PLATFORM, load_user_config_effective(home / "config.yaml"))
-        # run_one_job/claim_fire attach the durable execution id before delivery. The
-        # transient fallback supports direct helper callers, never deduping recurring
-        # runs by their (potentially identical) output or previous last_run timestamp.
+        # run_one_job/claim_fire attach the durable execution id; the transient fallback only
+        # serves direct helper callers and never dedupes recurring runs by output or last_run.
         run_id = job.get("execution_id")
         if not run_id:
             run_id = job.setdefault("_bot_chat_run_id", uuid.uuid4().hex)
@@ -834,9 +833,8 @@ def _deliver_to_bot_chat(job: dict, content: str, profile: str, *,
         receipt = read_delivery_result(home, key)
         target = f"bot-chat:{profile_label}"
         if receipt is None and suppress_notification:
-            # Suppression is a durable disposition, not a send: the failure notice is booked
-            # against the job and never handed to the owner (the target profile hides
-            # warning notifications).
+            # Suppression is a durable disposition, not a send: book it against the job, never
+            # hand the notice to the owner (the target profile hides warning notifications).
             job.setdefault("_bot_chat_delivery_receipts", {})[target] = {
                 "status": "suppressed", "delivery_id": key}
             job["_notification_all_targets_suppressed"] = True
@@ -847,11 +845,15 @@ def _deliver_to_bot_chat(job: dict, content: str, profile: str, *,
             except ValueError:  # the target's gateway is down or starting: not a disposition
                 return park(job, key, content, home, target, for_failure=for_failure, why="target profile not running")
             if owner is None:
+                logger.warning("Job '%s': Bot Chat to profile '%s' unverified: no canonical Bot Chat",
+                               job_id, profile_label)
                 return f"bot-chat delivery to profile '{profile_label}' unverified: no canonical Bot Chat"
             try:  # A failure notice rides as ``diagnostic`` so the target's reply stays muted.
                 receipt = deliver_to_live_owner(home, owner, message, delivery_id=key,
                     **({"notification_category": "diagnostic"} if for_failure else {}))
             except Exception as exc:
+                logger.warning("Job '%s': Bot Chat to profile '%s' refused: %s", job_id, profile_label,
+                               _redact_cron_payload(f"{type(exc).__name__}: {exc}", "refusal"))
                 if (why := deferrable_failure(exc)) is None:
                     raise  # possibly admitted: keeps the unverified outcome
                 return park(job, key, content, home, target, for_failure=for_failure, why=why)
@@ -866,10 +868,15 @@ def _deliver_to_bot_chat(job: dict, content: str, profile: str, *,
         if status == "settled":
             return None
         detail = ("completion unverified; do not resend" if status in ("queued", "claimed")
-                  else receipt.get("error") or receipt.get("reason") or "not completed")
+                  else _redact_cron_payload(receipt.get("error") or receipt.get("reason") or "not completed",
+                                            "receipt detail"))
+        logger.warning("Job '%s': Bot Chat to profile '%s' receipt=%s status=%s: %s",
+                       job_id, profile_label, key, status, detail)
         return f"{target} {status} (receipt {key}): {detail}"
     except Exception as exc:
-        return f"bot-chat delivery to profile '{profile_label}' unverified: {exc}"
+        reason = _redact_cron_payload(f"{type(exc).__name__}: {exc}", "refusal")
+        logger.warning("Job '%s': Bot Chat to profile '%s' unverified: %s", job_id, profile_label, reason)
+        return f"bot-chat delivery to profile '{profile_label}' unverified: {reason}"
 
 
 def _normalize_deliver_value(deliver) -> str:
@@ -1171,10 +1178,9 @@ class _TargetDelivery:
     live_adapter_ready: bool = False
     force_document: bool = False  # [[as_document]]: images go unrecompressed
     live_error: Optional[str] = None  # the live lane's own rejection string, e.g. "send_path_degraded"
-    # The adapter's SendResult.retryable verdict for live_error (carried by DeliverySendError on the
-    # exception arm, read off the SendResult on the unconfirmed arm). The string alone is ambiguous —
-    # Telegram's "Not connected" is retryable while the bot client rebuilds, permanent when the fatal
-    # is not — so the queue gate keys on this flag, not on widening a string set.
+    # SendResult.retryable verdict for live_error (DeliverySendError on the exception arm, the
+    # SendResult on the unconfirmed arm). The string alone is ambiguous — Telegram's "Not connected"
+    # is retryable while the client rebuilds, permanent otherwise — so gate on this flag.
     live_retryable: Optional[bool] = None
     standalone_in_flight: bool = False  # the standalone send may have delivered (timeout, lost answer, partial)
     run_session_id: Optional[str] = None  # the agent run's own session when this send is its answer (#165500)
@@ -1249,10 +1255,9 @@ def _resolve_target_transport(
         runtime_adapter = None
 
     if transport is not None and (transport.is_relay or pconfig is None):
-        # Relay transport carries the RELAY adapter's config (enablement already checked): the
-        # logical platform is deliberately NOT natively enabled. A live NATIVE adapter with no
-        # ``platforms.<p>`` block is the same shape — the owning process already authorized the
-        # adapter; "no config" is not "disabled" (#89302).
+        # Relay transport carries the RELAY adapter config (enablement checked): the logical platform
+        # is deliberately NOT natively enabled. A live NATIVE adapter with no ``platforms.<p>`` block
+        # is the same shape — the owner already authorized it; "no config" is not "disabled" (#89302).
         if pconfig is None:
             from gateway.config import PlatformConfig
             pconfig = PlatformConfig(enabled=True)
@@ -1311,11 +1316,10 @@ def _live_route_metadata(t: _TargetDelivery) -> tuple[Optional[str], dict, dict]
         }
         media_metadata = {"direct_messages_topic_id": str(thread_id), "notify": t.notify_delivery}
     else:
-        # Forum-style topic or non-topic target: message_thread_id.
-        # Put thread_id in *route_metadata* (not just the DeliveryTarget) deliberately — the
-        # DeliveryRouter's private-chat topic detection (gateway/delivery.py) demands a reply anchor when
-        # thread_id is absent from metadata; cron deliveries have no inbound reply anchor, so the metadata
-        # key bypasses that check and lets the adapter route via a plain message_thread_id. See #52060.
+        # Forum/non-topic target: message_thread_id. thread_id goes in *route_metadata* deliberately:
+        # DeliveryRouter's private-chat topic detection (gateway/delivery.py) demands a reply anchor
+        # when thread_id is missing from metadata, and cron deliveries have none — the metadata key
+        # bypasses that check so the adapter routes via a plain message_thread_id. See #52060.
         route_thread_id = str(thread_id) if thread_id is not None else None
         route_metadata = {"job_id": job["id"], "notify": t.notify_delivery}
         # A named private-DM topic stays on the target only: the router resolves the name
@@ -1348,12 +1352,11 @@ def _live_send_text(
     router = DeliveryRouter(t.config, t.target_adapters)
     route_target = DeliveryTarget(
         platform=t.platform, chat_id=str(t.chat_id), thread_id=route_thread_id, is_explicit=True)
-    # Thread routing goes via the target (the router's Telegram DM-topic detection needs thread keys
-    # absent from metadata). Send through the already-authorized transport: re-resolving from
-    # target_adapters loses the SharedRouteAdapters satellite grant and drops the send (#115656).
-    # cancel() cannot tell "never started" from "in flight": a run_coroutine_threadsafe future stays
-    # PENDING until the coroutine finishes, so cancel() returns True mid-send AND kills it. The send
-    # records its own start under a lock; a timeout abandons it only if it never began.
+    # Thread routing goes via the target (Telegram DM-topic detection needs thread keys absent from
+    # metadata). Send through the already-authorized transport: re-resolving from target_adapters
+    # loses the SharedRouteAdapters satellite grant and drops the send (#115656). cancel() cannot
+    # tell "never started" from "in flight" (a PENDING coroutine future is killed anyway), so the
+    # send records its own start under a lock; a timeout abandons it only if it never began.
     dispatch_lock = threading.Lock()
     dispatch = {"started": False, "abandoned": False}
     import contextvars as _cv, functools as _ft  # chunk ids tagged at send end, in THIS profile
@@ -1575,12 +1578,10 @@ def _deliver_via_live_adapter(
                 unverified_targets=unverified_targets,
             )
 
-        # Send extracted media files as native attachments via the live adapter, using the same
-        # DM-topic-aware routing as the text send (#22773 — media previously used a bare thread_id and
-        # landed in the General lane for private DM topics). Skip on an in-flight confirmation timeout: the
-        # gateway loop is contended, so each media send would also block its 30s budget, and the text
-        # payload is already assumed delivered (#38922). Record the skipped attachments so the drop is
-        # visible rather than silently lost.
+        # Send extracted media via the live adapter with the text send's DM-topic-aware routing
+        # (#22773). Skip on an in-flight confirmation timeout: the loop is contended and the text
+        # payload is already assumed delivered (#38922); record the skipped attachments so the drop
+        # is visible rather than silently lost.
         if (topic_name := _named_dm_topic(t)) is not None and adapter_ok and not timed_out:
             adapter_ok = _resolve_named_dm_topic(
                 t, topic_name, media_metadata, delivery_errors, len(media_files), refresh=False) or bool(text_to_send)
@@ -1831,11 +1832,10 @@ def _deliver_result(
         _record_delivery_verification(job, [])
         return outcome
 
-    # Restart-safe workers have no live gateway adapters: hand the send back through a durable
-    # queue so the current or replacement gateway performs it with relay/E2EE parity. The execution
-    # id is the idempotency key (the queue never retries an uncertain claimed send). Match on THIS
-    # job's own attempt: a worker's script may dispatch another job in-process (`hermes cron run`),
-    # and that nested delivery must not be keyed under the outer execution id.
+    # Restart-safe workers have no live gateway adapters: hand the send to a durable queue so the
+    # current or replacement gateway does it with parity. The execution id is the idempotency key;
+    # match on THIS job's attempt, since a worker's script may dispatch another job in-process
+    # (`hermes cron run`) and that nested delivery must not reuse the outer execution id.
     external_execution = os.environ.get("_HERMES_CRON_EXTERNAL_WORKER", "")
     if (external_execution and adapters is None
             and external_execution == str(job.get("execution_id") or "")
@@ -1882,10 +1882,9 @@ def _deliver_result(
     from gateway.media_policy import apply_media_policy_env
     apply_media_policy_env(user_cfg)
     media_files, cleaned_delivery_content = BasePlatformAdapter.extract_media(delivery_content)
-    # Redact at this single chokepoint, BEFORE the live-adapter / standalone send lanes below.
-    # Shell-job stdout/stderr is already redacted where it is captured, but an LLM cron job's
-    # response text reaches delivery unscanned — so a job that surfaced a credential (echoed a
-    # failing curl with an API key, summarised a config file) sent it verbatim to the chat.
+    # Redact at this single chokepoint, BEFORE the live-adapter / standalone send lanes below:
+    # shell-job stdout is already scrubbed at capture, but an LLM job's text reaches delivery
+    # unscanned, so a credential echoed from a curl or config file would go verbatim to chat.
     cleaned_delivery_content = _redact_cron_payload(cleaned_delivery_content, "delivery content")
     requested_media = len(media_files)
     media_files = BasePlatformAdapter.filter_media_delivery_paths(media_files)
