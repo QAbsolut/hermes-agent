@@ -597,6 +597,102 @@ class GatewayChatView:
         failure = None if outcome in ("completed", "cancelled") else (result.get("error") or outcome or "failed")
         _write_usage_file(self.usage_file, result, failure=failure)
 
+    async def _run_finite(self, query, stop):
+        """One admitted finite turn; a termination signal cancels it on the gateway."""
+        if stop.signalled:
+            return await self._terminate_signal(None, stop)
+        receipt = await self.submit(query) if query else None
+        if stop.signalled:
+            admission = _oneshot_admission(receipt)
+            return await self._terminate_signal(admission, stop)
+        admission = _oneshot_admission(receipt)
+        if admission is None:
+            return 0  # the voice chat ended; no turn was admitted, so none is awaited
+        self.finite_admission = admission
+        for kind, event_admission, payload in self._finite_events:
+            if event_admission == admission and admission not in self.completions:
+                self._dispatch_event(kind, event_admission, payload)
+        self._finite_events.clear()
+        self.changed.set()
+        while admission not in self.completions:
+            if stop.signalled:
+                return await self._terminate_signal(admission, stop)
+            self.changed.clear()
+            if self.failure:
+                raise self.failure
+            blocked = self._finite_block(admission)
+            if blocked:
+                return self._detach(blocked)
+            if admission not in self.completions:
+                await self._wait_changed_or_stop(stop)
+        if stop.signalled:
+            # The turn settled concurrently with the signal: report the signal terminal state
+            # instead of claiming a normal completion.
+            return await self._terminate_signal(admission, stop)
+        terminal = self.completions[admission]
+        outcome = terminal.get("outcome")
+        text = terminal.get("text") or terminal.get("content") or ""
+        # The outcome only says failed/cancelled; a turn stopped by --max-turns settles
+        # 'completed' with ``completed: False`` in its committed result. Judge both with the
+        # in-process exit contracts: `-z` 0/2/130 (1 = no text), `chat -q`/`-Q` 0/1/130.
+        from hermes_cli.oneshot import _oneshot_exit_code
+        from hermes_cli.turn_exit import turn_exit_code
+        recovered = terminal.get("_receipt")
+        result = dict(recovered.get("result") or {}) if recovered else await self._settled_result(admission)
+        result.update(failed=bool(result.get("failed")) or outcome not in ("completed", "cancelled"),
+                      interrupted=bool(result.get("interrupted")) or outcome == "cancelled")
+        exit_code = (_oneshot_exit_code(text, result) if self.unattended
+                     else turn_exit_code(result, kanban_worker=False))
+        if self.usage_file:
+            self._write_usage_file(result, outcome)
+        if self.emitter is not None:
+            return self.emitter.emit_result({**result, "final_response": text,
+                                             "replay_gap": bool(terminal.get("replay_gap"))},
+                                            session_id=self.session_id, exit_code=exit_code)
+        self._report_silent_interrupt(text, result)
+        print(text, flush=True)
+        self._report_no_reply(exit_code)
+        # Same stderr exit contract as the legacy -Q path: automation wrappers read the
+        # durable id from this line, and it names the physical row (a compaction may have
+        # advanced it past the row printed at start).
+        self._print_exit_ids()
+        return exit_code
+
+    async def _wait_changed_or_stop(self, stop):
+        changed = asyncio.create_task(self.changed.wait())
+        stopped = asyncio.create_task(stop.event.wait())
+        try:
+            await asyncio.wait({changed, stopped}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for task in (changed, stopped):
+                if not task.done():
+                    task.cancel()
+            with suppress(asyncio.CancelledError):
+                await asyncio.gather(changed, stopped, return_exceptions=True)
+
+    async def _terminate_signal(self, admission, stop):
+        """Cancel the gateway turn and its tool processes, then report the terminal state."""
+        from hermes_cli.headless_stop import cancel_headless_run, signal_exit_code
+        result = await cancel_headless_run(self.client, self.session_id, admission, self.generation)
+        exit_code = signal_exit_code(stop.signum)
+        payload = dict(result) if isinstance(result, dict) else {}
+        text = payload.get("final_response") or payload.get("text") or payload.get("content") or ""
+        outcome = payload.get("outcome") or "interrupted"
+        if outcome not in ("interrupted", "cancelled"):
+            outcome = "interrupted"  # a signal wins the race with a concurrent completion
+        payload = {**payload, "interrupted": True, "status": "interrupted",
+                   "outcome": outcome, "failed": bool(payload.get("failed")),
+                   "final_response": text, "signal": int(stop.signum or 0)}
+        if self.usage_file:
+            self._write_usage_file(payload, "cancelled")
+        if self.emitter is not None:
+            return self.emitter.emit_result(payload, session_id=self.session_id, exit_code=exit_code)
+        self._report_silent_interrupt(text, payload)
+        if text:
+            print(text, flush=True)
+        self._print_exit_ids()
+        return exit_code
+
     async def run(self, query=None, *, oneshot=False):
         self.quiet = self.quiet or oneshot
         self.finite = oneshot
@@ -611,54 +707,12 @@ class GatewayChatView:
                                 "and /discard the paused turn there; then send it again.")
         renderer = asyncio.create_task(self.render())
         try:
-            receipt = await self.submit(query) if query else None
             if oneshot:
-                admission = _oneshot_admission(receipt)
-                if admission is None:
-                    return 0  # the voice chat ended; no turn was admitted, so none is awaited
-                self.finite_admission = admission
-                for kind, event_admission, payload in self._finite_events:
-                    if event_admission == admission and admission not in self.completions:
-                        self._dispatch_event(kind, event_admission, payload)
-                self._finite_events.clear()
-                self.changed.set()
-                while admission not in self.completions:
-                    self.changed.clear()
-                    if self.failure:
-                        raise self.failure
-                    blocked = self._finite_block(admission)
-                    if blocked:
-                        return self._detach(blocked)
-                    if admission not in self.completions:
-                        await self.changed.wait()
-                terminal = self.completions[admission]
-                outcome = terminal.get("outcome")
-                text = terminal.get("text") or terminal.get("content") or ""
-                # The outcome only says failed/cancelled; a turn stopped by --max-turns settles
-                # 'completed' with ``completed: False`` in its committed result. Judge both with the
-                # in-process exit contracts: `-z` 0/2/130 (1 = no text), `chat -q`/`-Q` 0/1/130.
-                from hermes_cli.oneshot import _oneshot_exit_code
-                from hermes_cli.turn_exit import turn_exit_code
-                recovered = terminal.get("_receipt")
-                result = dict(recovered.get("result") or {}) if recovered else await self._settled_result(admission)
-                result.update(failed=bool(result.get("failed")) or outcome not in ("completed", "cancelled"),
-                              interrupted=bool(result.get("interrupted")) or outcome == "cancelled")
-                exit_code = (_oneshot_exit_code(text, result) if self.unattended
-                             else turn_exit_code(result, kanban_worker=False))
-                if self.usage_file:
-                    self._write_usage_file(result, outcome)
-                if self.emitter is not None:
-                    return self.emitter.emit_result({**result, "final_response": text,
-                                                     "replay_gap": bool(terminal.get("replay_gap"))},
-                                                    session_id=self.session_id, exit_code=exit_code)
-                self._report_silent_interrupt(text, result)
-                print(text, flush=True)
-                self._report_no_reply(exit_code)
-                # Same stderr exit contract as the legacy -Q path: automation wrappers read the
-                # durable id from this line, and it names the physical row (a compaction may have
-                # advanced it past the row printed at start).
-                self._print_exit_ids()
-                return exit_code
+                from hermes_cli.headless_stop import HeadlessSignalScope
+                async with HeadlessSignalScope() as stop:
+                    return await self._run_finite(query, stop)
+            if query:
+                await self.submit(query)
             from prompt_toolkit import PromptSession
             from prompt_toolkit.patch_stdout import patch_stdout
             from hermes_cli.skin_engine import get_active_prompt_symbol, get_active_skin

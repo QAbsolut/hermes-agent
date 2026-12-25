@@ -299,7 +299,13 @@ async def _owned_targets(connection, ref, params, *, select):
     if ref.session_id not in authority.sessions:
         raise AuthorityRefusal('not_found')
     authorize(connection, ref, params, 'session:control')
+    return await _owned_targets_for(authority, ref, select=select)
 
+
+async def _owned_targets_for(authority, ref, *, select):
+    """``_owned_targets`` past authorization, for owner-side stops with an already-authorized actor."""
+    if ref.session_id not in authority.sessions:
+        return None, []
     live = authority.sessions[ref.session_id]
 
     def targets(lineage, target):
@@ -319,6 +325,23 @@ async def _owned_targets(connection, ref, params, *, select):
             lambda: locked_projection(authority, live, ref, partial(
                 targets, _process_lineage(authority, ref, live), physical_target(authority, ref))))
     return await asyncio.to_thread(lookup)
+
+
+async def stop_owned_processes(authority, ref, *, source):
+    """Kill the session's own background processes and interrupt its async delegations (owner-side
+    stop: the caller has already decided to stop this session, never another chat's work)."""
+    try:
+        registry, targets = await _owned_targets_for(
+            authority, ref, select=lambda p: not p.exited or p._scope_stop_pending)
+    except (AuthorityRefusal, KeyError, TypeError):
+        return {'killed': 0, 'delegations': 0}
+
+    def kill():
+        results = [registry.kill_process(pid, source=source, consume_output=False) for pid in targets]
+        return sum(r.get('status') in {'killed', 'already_exited'} and 'scope_stop_failed' not in r
+                   for r in results)
+    killed = await asyncio.to_thread(kill) if targets else 0
+    return {'killed': killed, 'delegations': await asyncio.to_thread(_interrupt_delegations, authority, ref)}
 
 
 async def kill_process(connection, ref, params):

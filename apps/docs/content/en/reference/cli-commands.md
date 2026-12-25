@@ -102,7 +102,7 @@ The install also ships `hermes-agent`, a minimal runner that sends one query and
 | `hermes computer-use` | Install or check the Computer Use (cua-driver) backend (macOS/Windows/Linux). |
 | `hermes pets` | Browse, install, and select [petdex](../user-guide/features/pets.md) animated pets shown across the CLI, TUI, and desktop app. Subcommands: `list`, `install`, `select`, `show`, `off`, `scale`, `remove`, `doctor`. |
 | `hermes clipboard image` | Write this machine's clipboard image to a file (`--json` for scripts). Device-local: no gateway, no session store. |
-| `hermes sessions` | Browse, export, prune, rename, and delete sessions. |
+| `hermes sessions` | Browse, export, prune, rename, stop, and delete sessions. |
 | `hermes insights` | Show token/cost/activity analytics. |
 | `hermes claw` | OpenClaw migration (`migrate`, `cleanup`), from the [`agent-importers`](../user-guide/import-from-other-agents.md) plugin; `hermes claw migrate` is the same as `hermes import-agent openclaw`. |
 | `hermes import-agent` | Import an OpenClaw, Claude Code, Codex CLI or Cursor setup (from the [`agent-importers`](../user-guide/import-from-other-agents.md) plugin). |
@@ -184,7 +184,7 @@ Every event carries `timestamp` (Unix epoch milliseconds).
 | `text` | `text` — a streamed assistant text delta |
 | `tool_use` | `name`; `input` when the tool arguments are available |
 | `tool_result` | `name`, `output` (capped at 5000 chars), `duration_ms`, `is_error` |
-| `result` | `session_id`, `exit_code`, `text`, `tokens` (`input`, `output`, `total`, `cache_read`, `cache_write`), `duration_ms`; `error` when the turn failed; `replay_gap: true` when the run fell behind the gateway's stream and re-attached, so its `text` events stopped early (`text` here is still the whole reply) |
+| `result` | `session_id`, `exit_code`, `text`, `tokens` (`input`, `output`, `total`, `cache_read`, `cache_write`), `duration_ms`; `error` when the turn failed; `replay_gap: true` when the run fell behind the gateway's stream and re-attached, so its `text` events stopped early (`text` here is still the whole reply); when a termination signal stopped the run, `status: "interrupted"`, `outcome`, `interrupted: true`, and `signal` (the POSIX signal number) |
 
 Once a conversation starts, its terminal record is always `result` — including
 `exit_code: 130` when it is interrupted with Ctrl-C. Treat that record as the
@@ -203,6 +203,20 @@ billing/quota wall, exits
 `75` (`EX_TEMPFAIL`) so the dispatcher requeues the task without counting a
 failure. With `--format stream-json` the terminal `result` record carries the
 same `exit_code`.
+
+#### Stopping a headless run
+
+A `-q` / `-Q` / `-z` / `--format stream-json` run (or any non-TTY `hermes chat`) is finite and unattended, so ending it stops its gateway work instead of detaching:
+
+- **Signal the CLI** with `SIGINT`, `SIGTERM` or `SIGHUP`. It cancels the active admission on the gateway (`prompt.cancel`), kills the session's background tool processes and async delegations (`process.stop`), waits a bounded grace for the turn to settle, emits the terminal `result` record (with `status: "interrupted"`, `outcome`, `interrupted: true` and `signal`) when streaming JSON, and exits `128 + signal` (`143` for `SIGTERM`).
+- **If the CLI dies without handling a signal** (`SIGKILL`, a crashed wrapper, a dropped connection), the gateway owner notices the headless viewer is gone and stops its headless work: queued finite admissions are cancelled, a running finite turn is interrupted, its background tool processes are killed and the session ends once it settles. Interactive `hermes chat` terminals (and the interactive turns they run) still detach and keep running when closed.
+- **From another terminal or a script**, `hermes sessions stop <session-id>` (or unique id prefix / title) cancels every queued or running admission on that session, stops its background tool processes, waits for settlement and prints each admission's terminal state. Interactive chats stay open; only the work stops.
+
+```bash
+hermes sessions stop 20250305_091523_a1b2c3d4
+```
+
+Approval and sandbox behaviour is unchanged: stopping a run only cancels its admission and tool processes, it does not approve, bypass or weaken any approval or sandbox check.
 
 #### Delegation in finite chat runs
 
@@ -1921,6 +1935,7 @@ Subcommands:
 | `browse` | Interactive session picker with search and resume. Each row shows a lifecycle status tag (`done` / `intr` / `err` / `empty`, derived from the session's final message) and its message count. Press `d` on a highlighted row (while the search filter is empty) to delete that session after a y/N confirmation; while a filter is active, `d` types into the search instead. |
 | `export <output> [--session-id ID]` | Export sessions to JSONL. |
 | `delete <session-id>` | Delete one session. |
+| `stop <session-id>` | Cancel a session's queued/running gateway turn, kill its background tool processes and async delegations, wait for settlement and print each admission's terminal state. Works on live interactive and headless sessions; interactive chats stay open. See [Stopping a Running Session](../user-guide/sessions.mdx#stop-a-session). |
 | `prune` | Delete sessions matching filters: time bounds `--older-than`/`--newer-than`/`--before`/`--after` (durations like `5h`/`2d`, bare days, or ISO timestamps); attributes `--source`, `--title`, `--model`, `--provider`, `--branch`, `--end-reason`, `--user`, `--chat-id`, `--chat-type`, `--cwd`; numeric bounds `--min/--max-messages`, `--min/--max-tokens`, `--min/--max-cost`, `--min/--max-tool-calls`; plus `--include-archived`, `--dry-run`, `--yes`. Default: older than 90 days. |
 | `archive` | Bulk-archive (soft-hide, no deletion) sessions matching the same filters as `prune`. Requires at least one filter. |
 | `stats` | Show session-store statistics. |
