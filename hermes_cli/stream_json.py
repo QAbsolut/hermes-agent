@@ -96,6 +96,11 @@ class StreamJsonEmitter:
                    "duration_ms": int((time.time() - self._start) * 1000)}
         if data.get("error"):
             payload["error"] = str(data["error"])
+        # Terminal stop state: a run ended by a signal reports why (status/outcome/signal), while a
+        # normal completion keeps the original envelope untouched.
+        for key in ("status", "outcome", "interrupted", "signal"):
+            if key in data:
+                payload[key] = data[key]
         if data.get("replay_gap"):
             # The viewer fell behind and re-attached: ``text`` events stopped there; ``text`` is the whole reply.
             payload["replay_gap"] = True

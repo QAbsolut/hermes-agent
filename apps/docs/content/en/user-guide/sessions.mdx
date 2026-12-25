@@ -535,6 +535,20 @@ hermes sessions rename 20250305_091523_a1b2c3d4 debugging auth flow
 
 If the title is already in use by another session, an error is shown.
 
+### Stop a Session [#stop-a-session]
+
+```bash
+# Stop the queued/running turn(s) on a session and its tool subprocesses
+hermes sessions stop 20250305_091523_a1b2c3d4
+
+# The session may also be named by title or unique id prefix
+hermes sessions stop "debugging auth flow"
+```
+
+`hermes sessions stop` is the explicit stop path for a run whose viewer may already be gone (for example a headless `hermes chat -q --format stream-json` process that had to be killed) or for stopping a live turn from another terminal. It cancels every queued or running admission on the session (`prompt.cancel`), kills the session's background tool processes and async delegations (`process.stop`), waits a bounded grace for the interrupted turn to settle and prints each admission's terminal state. Interactive chats stay open afterwards; only the work stops. Approval and sandbox behaviour is unchanged.
+
+A headless run's own CLI also stops its gateway work when it receives SIGINT, SIGTERM or SIGHUP, and the gateway owner stops the headless run automatically if the CLI disconnects without notice (SIGKILL, crash, dropped pipe). Interactive `hermes chat` terminals instead detach and keep running. See [Stopping a headless run](../reference/cli-commands.md#stopping-a-headless-run).
+
 ### Discard a Turn Lost in a Gateway Crash
 
 If the gateway stops in the middle of a turn, that turn's outcome is unknown and it is never replayed. It blocks

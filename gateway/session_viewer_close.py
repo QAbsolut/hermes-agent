@@ -236,7 +236,13 @@ def arm_orphan_close(authority, session_id, reason, grace):
 
 
 async def arm_detached_orphan_close(authority, session_id):
-    """``session.detach`` with no ``end_reason`` (a killed terminal, a dropped socket) left no viewer."""
+    """``session.detach`` with no ``end_reason`` (a killed terminal, a dropped socket) left no viewer.
+
+    A headless finite run has no later reader for a detached result: stop its work now instead of
+    letting the turn run through the orphan grace (``gateway.session_headless``)."""
+    from gateway.session_headless import stop_disconnected_headless
+    if await stop_disconnected_headless(authority, session_id):
+        return
     def grace():
         return orphan_close_grace(authority) if orphan_candidate(authority, session_id) else 0
     arm_orphan_close(authority, session_id, 'ws_orphan_reap', await asyncio.to_thread(grace))
