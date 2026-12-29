@@ -26,7 +26,7 @@ def _warnings(caplog):
 def test_refused_delivery_logs_a_sanitized_warning(tmp_path, monkeypatch, caplog):
     job = _prepare(tmp_path, monkeypatch)
 
-    def refuse(home, owner, message, *, delivery_id, notification_category="result"):
+    def refuse(home, owner, message, *, delivery_id, notification_category="result", presentation=None):
         raise RuntimeError(f"admission_conflict: pin mismatch ({FAKE_SECRET})")
 
     monkeypatch.setattr(mailbox, "find_canonical_live_owner", lambda home: {"session_id": "bot"})
@@ -53,7 +53,7 @@ def test_an_unsettled_receipt_logs_its_reason(tmp_path, monkeypatch, caplog):
     job = _prepare(tmp_path, monkeypatch)
     message = delivery.bot_chat_message(job, "the report")
 
-    def failed(home, owner, message_arg, *, delivery_id, notification_category="result"):
+    def failed(home, owner, message_arg, *, delivery_id, notification_category="result", presentation=None):
         assert message_arg == message
         return {"status": "failed", "message": message, "delivery_id": delivery_id,
                 "reason": "provider_auth_or_access", "error": f"401 for key {FAKE_SECRET}"}

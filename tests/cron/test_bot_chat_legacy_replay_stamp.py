@@ -29,7 +29,7 @@ def test_an_old_backlog_record_is_stamped_with_its_original_date(tmp_path, monke
     _, record = _seed(tmp_path, int(recorded * 1_000_000_000))
     admitted = []
 
-    def fake_deliver(home, owner, message, *, delivery_id, notification_category="result"):
+    def fake_deliver(home, owner, message, *, delivery_id, notification_category="result", presentation=None):
         admitted.append(message)
         return {"status": "queued", "message": message, "delivery_id": delivery_id}
 
