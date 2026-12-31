@@ -161,7 +161,7 @@ function openChat() {
 
   render(
     <I18nProvider configClient={null} initialLocale="en">
-      <VoicePlaybackActivity />
+      <VoicePlaybackActivity sessionId={null} />
       <Dictation />
     </I18nProvider>
   )
